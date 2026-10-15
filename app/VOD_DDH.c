@@ -12,9 +12,11 @@
 
 #define DDH_TOPIC "com.axis.scene.object_track.v1"
 #define DDH_FRAME_TOPIC "com.axis.scene.frame.v1"
+#define DDH_STATIC_FRAME_TOPIC "com.axis.scene.frame.experimental.static.v0"
 #define DDH_MAX_CACHED_OBJECTS 256
 #define DDH_REPLAY_SILENCE_MS 500
 #define DDH_STALE_TIMEOUT_MS 30000
+#define DDH_STATIC_STALE_TIMEOUT_MS 60000
 
 #define LOG(fmt, args...) { syslog(LOG_INFO, fmt, ## args); printf(fmt, ## args); }
 #define LOG_WARN(fmt, args...) { syslog(LOG_WARNING, fmt, ## args); printf(fmt, ## args); }
@@ -27,8 +29,12 @@ typedef struct {
 
 typedef struct {
     vod_object_t object;
-    vod_attribute_t color_attribute;
+    vod_attribute_t color_attributes[2];
     char color[64];
+    char color2[64];
+    float color_score;
+    float color2_score;
+    bool color_is_clothing;
     gint64 last_real_ms;
 } ddh_cached_object_t;
 
@@ -44,6 +50,7 @@ static cJSON *topic_definitions = NULL;
 static guint replay_timer_id = 0;
 static guint reconnect_timer_id = 0;
 static int ddh_channel_id = 1;
+static gboolean static_object_mode = FALSE;
 static gint ddh_connected = 0;
 static gint ddh_shutting_down = 0;
 static gint reconnect_in_progress = 0;
@@ -60,6 +67,8 @@ static guint64 received_sample_count = 0;
 static guint64 historical_sample_count = 0;
 static guint64 channel_mismatch_count = 0;
 static guint64 ended_object_count = 0;
+static guint64 track_ended_object_count = 0;
+static guint64 disappeared_object_count = 0;
 static guint64 stale_object_count = 0;
 static guint64 malformed_sample_count = 0;
 static guint64 ignored_sample_count = 0;
@@ -68,6 +77,10 @@ static guint64 cache_eviction_count = 0;
 static gint64 last_real_sample_ms = 0;
 
 static gboolean reconnect_client(gpointer user_data);
+
+static const char *active_frame_topic(void) {
+    return static_object_mode ? DDH_STATIC_FRAME_TOPIC : DDH_FRAME_TOPIC;
+}
 
 static void increment_metric(guint64 *metric) {
     g_mutex_lock(&metrics_mutex);
@@ -195,7 +208,7 @@ static void log_topic_inventory(void) {
             const char *definition = dh_topic_get_json_definition(topic, &error);
             if (definition) {
                 LOG("%s: DDH scene topic definition: %.4096s\n", __func__, definition);
-                if (strcmp(topic_name, DDH_FRAME_TOPIC) == 0 || strcmp(topic_name, DDH_TOPIC) == 0)
+                if (strcmp(topic_name, active_frame_topic()) == 0 || strcmp(topic_name, DDH_TOPIC) == 0)
                     cache_topic_definition(topic_name, definition);
             } else {
                 log_ddh_error(&error, "DDH scene topic definition failed");
@@ -299,7 +312,9 @@ static gboolean replay_active_objects(gpointer user_data) {
     while (g_hash_table_iter_next(&iterator, &key, &value)) {
         ddh_cached_object_t *cached = value;
         gint64 silence_ms = now_ms - cached->last_real_ms;
-        if (silence_ms >= DDH_STALE_TIMEOUT_MS) {
+        gint64 stale_timeout = static_object_mode
+            ? DDH_STATIC_STALE_TIMEOUT_MS : DDH_STALE_TIMEOUT_MS;
+        if (silence_ms >= stale_timeout) {
             cached->object.active = false;
             object_callback(&cached->object, 1, VOD_BATCH_REAL, object_callback_data);
             g_hash_table_iter_remove(&iterator);
@@ -381,28 +396,68 @@ static ddh_cached_object_t *cache_object(const char *id) {
     return cached;
 }
 
+static const char *classification_color(cJSON *classification, const char *single_key,
+                                        const char *array_key, float *confidence) {
+    cJSON *single = cJSON_GetObjectItemCaseSensitive(classification, single_key);
+    if (cJSON_IsString(single) && single->valuestring && single->valuestring[0])
+        return single->valuestring;
+
+    cJSON *colors = cJSON_GetObjectItemCaseSensitive(classification, array_key);
+    cJSON *best_color = highest_score(colors);
+    cJSON *name = best_color ? cJSON_GetObjectItemCaseSensitive(best_color, "name") : NULL;
+    cJSON *score = best_color ? cJSON_GetObjectItemCaseSensitive(best_color, "score") : NULL;
+    if (!cJSON_IsString(name) || !name->valuestring || !name->valuestring[0] ||
+        !cJSON_IsNumber(score)) return NULL;
+    *confidence = (float)(clamp_unit(score->valuedouble) * 100.0);
+    return name->valuestring;
+}
+
 static int update_classification(ddh_cached_object_t *cached, cJSON *classification) {
     cJSON *type = classification ? cJSON_GetObjectItemCaseSensitive(classification, "type") : NULL;
     cJSON *score = classification ? cJSON_GetObjectItemCaseSensitive(classification, "score") : NULL;
     if (!cached || !cJSON_IsString(type) || !type->valuestring || !cJSON_IsNumber(score)) return 0;
 
-    snprintf(cached->object.class_name, sizeof(cached->object.class_name), "%s", type->valuestring);
     if (observed_labels)
         g_hash_table_add(observed_labels, g_strdup(type->valuestring));
-    cached->object.confidence = (float)(clamp_unit(score->valuedouble) * 100.0);
+    float confidence = (float)(clamp_unit(score->valuedouble) * 100.0);
+    if (!cached->object.class_name[0] || confidence > cached->object.confidence) {
+        snprintf(cached->object.class_name, sizeof(cached->object.class_name), "%s", type->valuestring);
+        cached->object.confidence = confidence;
+    }
     cached->object.attributes = NULL;
     cached->object.num_attributes = 0;
-    cached->color[0] = '\0';
 
-    cJSON *colors = cJSON_GetObjectItemCaseSensitive(classification, "colors");
-    cJSON *best_color = highest_score(colors);
-    cJSON *color_name = best_color ? cJSON_GetObjectItemCaseSensitive(best_color, "name") : NULL;
-    if (cJSON_IsString(color_name) && color_name->valuestring) {
-        snprintf(cached->color, sizeof(cached->color), "%s", color_name->valuestring);
-        cached->color_attribute.name = "vehicle_color";
-        cached->color_attribute.value = cached->color;
-        cached->object.attributes = &cached->color_attribute;
-        cached->object.num_attributes = 1;
+    float color_confidence = confidence;
+    float lower_confidence = confidence;
+    const char *upper_color = classification_color(classification, "upper_clothing_color",
+                                                   "upper_clothing_colors", &color_confidence);
+    const char *color_name = upper_color ? upper_color
+        : classification_color(classification, "color", "colors", &color_confidence);
+    const char *lower_color = classification_color(classification, "lower_clothing_color",
+                                                   "lower_clothing_colors", &lower_confidence);
+
+    if (color_name && color_confidence >= cached->color_score) {
+        snprintf(cached->color, sizeof(cached->color), "%s", color_name);
+        cached->color_score = color_confidence;
+        cached->color_is_clothing = upper_color != NULL;
+    }
+    if (lower_color && lower_confidence >= cached->color2_score) {
+        snprintf(cached->color2, sizeof(cached->color2), "%s", lower_color);
+        cached->color2_score = lower_confidence;
+    }
+    if (cached->color[0]) {
+        cached->color_attributes[cached->object.num_attributes].name =
+            cached->color_is_clothing ? "clothing_upper_color" : "vehicle_color";
+        cached->color_attributes[cached->object.num_attributes].value = cached->color;
+        cached->object.num_attributes++;
+    }
+    if (cached->color2[0]) {
+        cached->color_attributes[cached->object.num_attributes].name = "clothing_lower_color";
+        cached->color_attributes[cached->object.num_attributes].value = cached->color2;
+        cached->object.num_attributes++;
+    }
+    if (cached->object.num_attributes) {
+        cached->object.attributes = cached->color_attributes;
     }
     return 1;
 }
@@ -422,7 +477,32 @@ static int end_cached_object(const char *id, cJSON *classification, cJSON *bbox)
     return 1;
 }
 
-static void process_frame(cJSON *root) {
+static void mark_cached_object_disappeared(const char *id) {
+    ddh_cached_object_t *cached = id ? g_hash_table_lookup(object_cache, id) : NULL;
+    if (cached) {
+        cached->object.hidden = true;
+        cached->last_real_ms = g_get_monotonic_time() / 1000;
+    }
+}
+
+static void rename_cached_object(const char *from_id, const char *to_id) {
+    if (!from_id || !to_id || strcmp(from_id, to_id) == 0) return;
+
+    gpointer old_key = NULL;
+    gpointer cached_value = NULL;
+    if (!g_hash_table_steal_extended(object_cache, from_id, &old_key, &cached_value)) return;
+
+    g_hash_table_remove(object_cache, to_id);
+    ddh_cached_object_t *cached = cached_value;
+    snprintf(cached->object.previous_id, sizeof(cached->object.previous_id), "%s", from_id);
+    snprintf(cached->object.id, sizeof(cached->object.id), "%s", to_id);
+    cached->object.hidden = false;
+    cached->last_real_ms = g_get_monotonic_time() / 1000;
+    free(old_key);
+    g_hash_table_insert(object_cache, strdup(to_id), cached);
+}
+
+static void process_frame(cJSON *root, gboolean complete_snapshot) {
     increment_metric(&frame_sample_count);
     cJSON *detections = cJSON_GetObjectItemCaseSensitive(root, "detections");
     if (!cJSON_IsArray(detections)) {
@@ -473,6 +553,7 @@ static void process_frame(cJSON *root) {
             continue;
         }
         cached->object.active = true;
+        cached->object.hidden = false;
         cached->last_real_ms = g_get_monotonic_time() / 1000;
         if (updates && update_count < (size_t)detection_count)
             updates[update_count++] = cached->object;
@@ -484,19 +565,21 @@ static void process_frame(cJSON *root) {
     }
     free(updates);
 
-    /* A frame is a complete active-object snapshot. Remove tracks omitted by it. */
-    GHashTableIter cache_iterator;
-    gpointer cache_key = NULL;
-    gpointer cache_value = NULL;
-    g_hash_table_iter_init(&cache_iterator, object_cache);
-    while (g_hash_table_iter_next(&cache_iterator, &cache_key, &cache_value)) {
-        if (g_hash_table_contains(seen_ids, cache_key)) continue;
-        ddh_cached_object_t *cached = cache_value;
-        cached->object.active = false;
-        if (object_callback)
-            object_callback(&cached->object, 1, VOD_BATCH_REAL, object_callback_data);
-        g_hash_table_iter_remove(&cache_iterator);
-        increment_metric(&ended_object_count);
+    if (complete_snapshot) {
+        /* Frame v1 is a complete active-object snapshot. */
+        GHashTableIter cache_iterator;
+        gpointer cache_key = NULL;
+        gpointer cache_value = NULL;
+        g_hash_table_iter_init(&cache_iterator, object_cache);
+        while (g_hash_table_iter_next(&cache_iterator, &cache_key, &cache_value)) {
+            if (g_hash_table_contains(seen_ids, cache_key)) continue;
+            ddh_cached_object_t *cached = cache_value;
+            cached->object.active = false;
+            if (object_callback)
+                object_callback(&cached->object, 1, VOD_BATCH_REAL, object_callback_data);
+            g_hash_table_iter_remove(&cache_iterator);
+            increment_metric(&ended_object_count);
+        }
     }
     g_hash_table_destroy(seen_ids);
 
@@ -507,12 +590,24 @@ static void process_frame(cJSON *root) {
         if (!cJSON_IsString(type) || !type->valuestring) continue;
         if (strcmp(type->valuestring, "TrackEnded") == 0) {
             cJSON *id = cJSON_GetObjectItemCaseSensitive(event, "object_track_id");
-            if (cJSON_IsString(id) && id->valuestring)
+            if (cJSON_IsString(id) && id->valuestring) {
+                increment_metric(&track_ended_object_count);
                 end_cached_object(id->valuestring, NULL, NULL);
+            }
         } else if (strcmp(type->valuestring, "Rename") == 0) {
             cJSON *from_id = cJSON_GetObjectItemCaseSensitive(event, "from_id");
-            if (cJSON_IsString(from_id) && from_id->valuestring)
+            cJSON *to_id = cJSON_GetObjectItemCaseSensitive(event, "to_id");
+            if (static_object_mode && cJSON_IsString(from_id) && from_id->valuestring &&
+                cJSON_IsString(to_id) && to_id->valuestring)
+                rename_cached_object(from_id->valuestring, to_id->valuestring);
+            else if (cJSON_IsString(from_id) && from_id->valuestring)
                 end_cached_object(from_id->valuestring, NULL, NULL);
+        } else if (static_object_mode && strcmp(type->valuestring, "Disappeared") == 0) {
+            cJSON *id = cJSON_GetObjectItemCaseSensitive(event, "object_track_id");
+            if (cJSON_IsString(id) && id->valuestring) {
+                increment_metric(&disappeared_object_count);
+                mark_cached_object_disappeared(id->valuestring);
+            }
         }
     }
     g_atomic_int_set(&active_object_count, g_hash_table_size(object_cache));
@@ -596,8 +691,8 @@ static gboolean process_sample_on_main(gpointer user_data) {
     if (!cJSON_IsNumber(channel) || channel->valueint != ddh_channel_id) {
         increment_metric(cJSON_IsNumber(channel) ? &ignored_sample_count : &malformed_sample_count);
         if (cJSON_IsNumber(channel)) increment_metric(&channel_mismatch_count);
-    } else if (strcmp(sample->topic, DDH_FRAME_TOPIC) == 0) {
-        process_frame(root);
+    } else if (strcmp(sample->topic, active_frame_topic()) == 0) {
+        process_frame(root, !static_object_mode);
     } else {
         process_track_summary(root);
     }
@@ -615,7 +710,7 @@ static void on_data_received(const DHTopicSample *topic_sample, void *user_data)
     increment_metric(&received_sample_count);
 
     const char *topic = dh_topic_sample_get_topic_name(topic_sample);
-    if (!topic || (strcmp(topic, DDH_FRAME_TOPIC) != 0 && strcmp(topic, DDH_TOPIC) != 0)) return;
+    if (!topic || (strcmp(topic, active_frame_topic()) != 0 && strcmp(topic, DDH_TOPIC) != 0)) return;
     if (dh_topic_sample_is_historical(topic_sample)) {
         increment_metric(&historical_sample_count);
         return;
@@ -693,7 +788,7 @@ static int setup_subscription(void) {
 
     bool configured = dh_filter_add_topic_name(filter, DDH_TOPIC, &error);
     if (!configured) log_ddh_error(&error, "DDH topic filter failed");
-    if (configured) configured = dh_filter_add_topic_name(filter, DDH_FRAME_TOPIC, &error);
+    if (configured) configured = dh_filter_add_topic_name(filter, active_frame_topic(), &error);
     if (!configured) log_ddh_error(&error, "DDH frame topic filter failed");
     if (configured) configured = dh_subscribe_options_add_filter(options, filter, &error);
     if (!configured) log_ddh_error(&error, "DDH subscription filter failed");
@@ -811,16 +906,29 @@ int VOD_Init(int channel, vod_callback_t callback, void *user_data, int predicti
 
     replay_timer_id = g_timeout_add_seconds(1, replay_active_objects, NULL);
     LOG("%s: Subscribed to %s and %s for channel_id %d\n",
-        __func__, DDH_FRAME_TOPIC, DDH_TOPIC, ddh_channel_id);
+        __func__, active_frame_topic(), DDH_TOPIC, ddh_channel_id);
     return 0;
+}
+
+void VOD_Set_Static_Object_Mode(bool enabled) {
+    if (ddh_client) {
+        LOG_WARN("%s: Static-object mode changes require an application restart\n", __func__);
+        return;
+    }
+    static_object_mode = enabled;
+}
+
+bool VOD_Static_Object_Mode(void) {
+    return static_object_mode;
 }
 
 cJSON *VOD_Detector_Information(void) {
     cJSON *information = cJSON_CreateObject();
     if (!information) return NULL;
     cJSON_AddStringToObject(information, "transport", "device-data-hub");
-    cJSON_AddStringToObject(information, "topic", DDH_FRAME_TOPIC);
+    cJSON_AddStringToObject(information, "topic", active_frame_topic());
     cJSON_AddStringToObject(information, "summary_topic", DDH_TOPIC);
+    cJSON_AddBoolToObject(information, "static_objects_experimental", static_object_mode);
     cJSON_AddNumberToObject(information, "channel_id", ddh_channel_id);
     cJSON_AddBoolToObject(information, "connected", g_atomic_int_get(&ddh_connected));
     cJSON_AddNumberToObject(information, "active_objects", g_atomic_int_get(&active_object_count));
@@ -840,6 +948,8 @@ cJSON *VOD_Detector_Information(void) {
     cJSON_AddNumberToObject(information, "frame_samples", (double)frame_sample_count);
     cJSON_AddNumberToObject(information, "track_summaries", (double)track_summary_count);
     cJSON_AddNumberToObject(information, "ended_objects", (double)ended_object_count);
+    cJSON_AddNumberToObject(information, "track_ended_objects", (double)track_ended_object_count);
+    cJSON_AddNumberToObject(information, "disappeared_objects", (double)disappeared_object_count);
     cJSON_AddNumberToObject(information, "stale_objects", (double)stale_object_count);
     cJSON_AddNumberToObject(information, "malformed_samples", (double)malformed_sample_count);
     cJSON_AddNumberToObject(information, "ignored_samples", (double)ignored_sample_count);

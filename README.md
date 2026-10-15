@@ -414,14 +414,7 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 
 ## History
 
-### 4.0.0 Sep 26, 2026
-
-**AXIS OS 13 and Device Data Hub**
-- DataQ 4.0.0 requires AXIS OS 13. Version 3.3.0 remains the last release that supports AXIS OS 12.
-- Replaced direct Video Object Detection D-Bus access with the released Device Data Hub `com.axis.scene.frame.v1` and `com.axis.scene.object_track.v1` APIs.
-- AXIS OS 12 is intentionally unsupported because its Device Data Hub does not provide detections for stationary objects.
-- Retained the `dataq` package name, `dataq/#` MQTT topic prefix, settings, local data, HTTP routes, events, and MQTT client identity for upgrades from 3.3.0.
-- Detection publishing is enabled by default. Tracker, path, occupancy, geospace, anomaly, image, and event publishing remain opt-in while the new source is evaluated.
+ls -l
 
 ### 3.3.0 Jun 23, 2026
 

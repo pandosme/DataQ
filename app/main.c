@@ -99,9 +99,14 @@ cJSON* ProcessPaths(cJSON* tracker) {
     if (!PathCache)
         PathCache = cJSON_CreateObject();
 
-    const char* id = cJSON_GetObjectItem(tracker, "id") ?
-                     cJSON_GetObjectItem(tracker, "id")->valuestring : 0;
-    if (!id) return 0;
+    cJSON* id_item = cJSON_GetObjectItem(tracker, "id");
+    char id[64];
+    if (cJSON_IsString(id_item) && id_item->valuestring)
+        snprintf(id, sizeof(id), "%s", id_item->valuestring);
+    else if (cJSON_IsNumber(id_item))
+        snprintf(id, sizeof(id), "%d", id_item->valueint);
+    else
+        return 0;
 
     const char* class = cJSON_GetObjectItem(tracker, "class") ?
                         cJSON_GetObjectItem(tracker, "class")->valuestring : 0;
@@ -160,7 +165,7 @@ cJSON* ProcessPaths(cJSON* tracker) {
                           cJSON_GetObjectItem(tracker, "birth")->valuedouble : currentTimestamp;
         cJSON_AddNumberToObject(path, "timestamp", birthTime);
         cJSON_AddNumberToObject(path, "dwell", 0);
-        cJSON_AddStringToObject(path, "id", id);
+        cJSON_AddItemToObject(path, "id", cJSON_Duplicate(id_item, 1));
 
         cJSON* face = cJSON_GetObjectItem(tracker, "face");
         if (face) cJSON_AddBoolToObject(path, "face", cJSON_IsTrue(face));
@@ -640,7 +645,8 @@ void Tracker_Data(cJSON *tracker, int timer) {
         if (geo_ok || !is_active) {
             cJSON* geospaceObject = cJSON_CreateObject();
             cJSON* geoId = cJSON_GetObjectItem(tracker, "id");
-            if (geoId && geoId->valuestring) cJSON_AddStringToObject(geospaceObject, "id", geoId->valuestring);
+            if (geoId && (cJSON_IsString(geoId) || cJSON_IsNumber(geoId)))
+                cJSON_AddItemToObject(geospaceObject, "id", cJSON_Duplicate(geoId, 1));
             if (geoActive) cJSON_AddItemToObject(geospaceObject, "active", cJSON_Duplicate(geoActive, 1));
             if (geo_ok) {
                 cJSON_AddNumberToObject(geospaceObject, "lat", round(lat * 1e6) / 1e6);
@@ -1564,6 +1570,10 @@ void HandleVersionUpdateConfigurations(cJSON* settings) {
         cJSON_AddNumberToObject(scene, "maxIdle", 0);
     if (!cJSON_GetObjectItem(scene, "tracker_confidence"))
         cJSON_AddTrueToObject(scene, "tracker_confidence");
+    if (!cJSON_GetObjectItem(scene, "staticObjectsExperimental"))
+        cJSON_AddFalseToObject(scene, "staticObjectsExperimental");
+    if (!cJSON_GetObjectItem(scene, "staticObjectMinAge"))
+        cJSON_AddNumberToObject(scene, "staticObjectMinAge", 1.0);
     if (!cJSON_GetObjectItem(scene, "hanging_objects"))
         cJSON_AddNumberToObject(scene, "hanging_objects", 5);
 
@@ -1574,7 +1584,7 @@ void HandleVersionUpdateConfigurations(cJSON* settings) {
     if (!cJSON_GetObjectItem(scene, "maxWidth"))
         cJSON_AddNumberToObject(scene, "maxWidth", 800);
     if (!cJSON_GetObjectItem(scene, "maxHeight"))
-        cJSON_AddNumberToObject(scene, "maxHeight", 10);
+        cJSON_AddNumberToObject(scene, "maxHeight", 800);
     if (!cJSON_GetObjectItem(scene, "aoi")) {
         cJSON* aoi = cJSON_CreateObject();
         cJSON_AddNumberToObject(aoi, "x1", 50);

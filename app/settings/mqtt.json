@@ -5,7 +5,7 @@
 	"user":"",
 	"password":"",
 	"clientID":"",
-	"preTopic":"dataq-ddh",
+	"preTopic":"dataq",
 	"tls": true,
 	"verify": true,
 	"lwt":null,
