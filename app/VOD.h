@@ -46,6 +46,7 @@ typedef void (*vod_callback_t)(const vod_object_t *objects, size_t num_objects,
  */
 int VOD_Init(int channel, vod_callback_t cb, void *user_data, int predictions);
 void VOD_Set_Static_Object_Mode(bool enabled);
+bool VOD_Set_Topic(const char *topic);
 bool VOD_Static_Object_Mode(void);
 cJSON*	VOD_Detector_Information();
 cJSON*	VOD_Label_List();

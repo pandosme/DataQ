@@ -53,12 +53,71 @@ ACAP Native SDK 12.11 and AXIS OS 13 on a product that supports Device Data Hub.
 AXIS OS 12 is not supported because its Device Data Hub does not provide
 detections for stationary objects.
 
-This release replaces the 3.3.0 DataQ package and retains the technical package
-name `dataq`, its `dataq/#` MQTT prefix, settings, local data, HTTP routes,
-events, and MQTT client identity. Only detections are enabled by default.
+For live object detection, `com.axis.scene.frame.v1` is the closest match: it
+supplies per-frame object updates for bounding boxes, classification, and object
+lifecycle events. `com.axis.scene.object_track.v1` complements it with completed
+track summaries; it is not the live detection source. Keep the released frame
+topic as the default. **Advanced > DataHub Detection Source** selects between
+`com.axis.scene.frame.v1` and `com.axis.scene.frame.experimental.static.v0`.
+Click **Save Detection Source**, then restart DataQ. The choice is persisted as
+`scene.dataHubTopic` in Settings. The page shows the currently active topic,
+connection, and classification status separately from the saved selection.
+Existing `staticObjectsExperimental` settings are preserved when no topic has
+been explicitly selected. The experimental topic retains stationary tracks
+using delta updates and may change or disappear.
+
+Only these two frame formats are supported by the current adapter. Choosing
+between them uses a fixed GUI list, not DataHub topic discovery. Startup queries
+definitions only for the selected frame topic and its companion track-summary
+topic; it does not enumerate all topics or their instance metadata.
+Selecting `com.axis.analytics_scene_description`, a completed-track summary, or an
+instance-suffixed name such as `com.axis.scene.frame.v1#1` is not supported.
+The adapter subscribes by topic name and processes `channel_id: 1`; an
+instance label is not automatically a different topic. A different payload
+format requires its own verified parser. Changing sources does not enable
+the camera's classifier: `unclassified-only` means no usable classified
+records have been accepted; inspect source counters and camera logs as well.
+
+The GUI's **Label Filter** uses a fixed DataQ list, independent of DataHub topic
+definitions and observed detections: Human, Head, Car, Truck, Bus, Bike, Vehicle,
+Other, LicensePlate, Animal, Hat, Helmet, Bag, Trailer, and Unknown. It is
+available even when the detection source is disconnected, and saved exclusions
+remain selected. These are filter choices, not a camera capability list; actual
+classes depend on the camera and firmware. Topic schema properties are shown
+separately for diagnostics. The same fixed list is used in the status API and
+MQTT connect metadata.
+
+Run the selector and source-setting regression tests with
+`node --test scripts/test_detection_labels.js scripts/test_datahub_topic.js scripts/test_package_identity.js`
+(Node.js 18 or newer and a C compiler).
+
+This release uses the lowercase technical package name and executable `dataq`
+while retaining the display name **DataQ** and the `dataq/#` MQTT topic prefix.
+Only detections are enabled by default.
 Tracker, path, occupancy,
   geospace, anomaly, image, and event publishing remain disabled until explicitly
   selected for a later comparison.
+
+The installation directory is `/usr/local/packages/dataq/`, HTTP routes use
+`/local/dataq/`, and the default MQTT client ID is `dataq-<serial>`. Axis event
+topics use the application identity `dataq` instead of the legacy `DataQ`.
+Update HTTP integrations, event rules, and MQTT client-ID-specific broker rules
+accordingly; MQTT publishing topic suffixes and the default prefix are unchanged.
+
+**Migration from 3.3.x:** This is not an in-place upgrade of the case-sensitive
+`DataQ` identity. The camera rejects installation while an application with that
+name in a different case exists. Back up settings, MQTT configuration,
+certificates, and other local data before removing the old app. Only then install
+the lowercase package and restore the required configuration. Automatic settings
+migration between these identities is not implemented; do not assume the old
+application backup will be restored to the new name.
+
+Uppercase 4.0.0 test packages failed during installation on both AXIS OS 12.11.77
+and 13.2.1: the Nexus plugin rejected the generated `acap-dataq` account for
+manifest name `DataQ`. The lowercase identity matches that account without
+changing camera accounts or authorization policies. Earlier lowercase 4.0.0 test
+builds already use this identity. Installation and migration still need camera
+validation before production deployment; a successful build is not sufficient.
 
 Device Data Hub callbacks are copied onto DataQ's GLib main context. Live
 `frame.v1` detections own the active-object cache. Classless frames may update an

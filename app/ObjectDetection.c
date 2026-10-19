@@ -119,42 +119,20 @@ static unsigned int next_static_object_id = 0;
 
 const char *NiceName(const char *input);
 
-static const char *known_detection_labels[] = {
+static const char *const known_detection_labels[] = {
     "Human", "Head", "Car", "Truck", "Bus", "Bike", "Vehicle", "Other",
     "LicensePlate", "Animal", "Hat", "Helmet", "Bag", "Trailer", "Unknown"
 };
 
-static void add_detection_label(cJSON *labels, const char *label) {
-    if (!labels || !label || !label[0]) return;
-
-    cJSON *item = NULL;
-    cJSON_ArrayForEach(item, labels) {
-        if (cJSON_IsString(item) && item->valuestring &&
-            strcmp(item->valuestring, label) == 0)
-            return;
-    }
-    cJSON_AddItemToArray(labels, cJSON_CreateString(label));
-}
-
-static void refresh_detection_labels(void) {
-    cJSON *source_labels = VOD_Label_List();
-    cJSON *labels = cJSON_CreateArray();
+static void initialize_detection_labels(void) {
+    cJSON *labels = cJSON_CreateStringArray(known_detection_labels,
+        sizeof(known_detection_labels) / sizeof(known_detection_labels[0]));
     if (!labels) {
-        cJSON_Delete(source_labels);
+        LOG_WARN("%s: Failed to create the static detection label list\n", __func__);
         return;
     }
-
-    cJSON *item = NULL;
-    cJSON_ArrayForEach(item, source_labels) {
-        cJSON *id = cJSON_GetObjectItemCaseSensitive(item, "id");
-        const char *label = cJSON_IsString(id) ? NiceName(id->valuestring) : NULL;
-        add_detection_label(labels, label);
-    }
-    for (size_t index = 0; index < sizeof(known_detection_labels) / sizeof(known_detection_labels[0]); ++index)
-        add_detection_label(labels, known_detection_labels[index]);
     ACAP_STATUS_SetObject("detections", "labels", labels);
     cJSON_Delete(labels);
-    cJSON_Delete(source_labels);
 }
 
 static void refresh_detection_source_status(void) {
@@ -1108,8 +1086,6 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
 
     g_mutex_unlock(&detection_mutex);
 
-    if (!synthetic) refresh_detection_labels();
-
     // Now call callbacks WITHOUT holding the mutex
     if (detectionsCallback && detections_payload) {
         detectionsCallback(detections_payload);
@@ -1256,9 +1232,19 @@ int ObjectDetection_Init(ObjectDetection_Callback detections, TrackerDetection_C
 	cJSON* scene = settings?cJSON_GetObjectItem(settings,"scene"):0;
 	cJSON* tracker_confidence = scene?cJSON_GetObjectItem(scene,"tracker_confidence"):0;
     cJSON* static_objects = scene?cJSON_GetObjectItem(scene,"staticObjectsExperimental"):0;
+    cJSON* datahub_topic = scene?cJSON_GetObjectItem(scene,"dataHubTopic"):0;
 	if( tracker_confidence && tracker_confidence->type==cJSON_False)
 		allow_predictions = 1;
-    VOD_Set_Static_Object_Mode(static_objects && cJSON_IsTrue(static_objects));
+    initialize_detection_labels();
+    if (datahub_topic) {
+        if (!cJSON_IsString(datahub_topic) || !VOD_Set_Topic(datahub_topic->valuestring)) {
+            LOG_WARN("%s: Invalid scene.dataHubTopic; detection source not started\n", __func__);
+            g_mutex_unlock(&detection_mutex);
+            return 0;
+        }
+    } else {
+        VOD_Set_Static_Object_Mode(static_objects && cJSON_IsTrue(static_objects));
+    }
 
     if (VOD_Init(0, VOD_Data, NULL, allow_predictions) != 0) {
         LOG_WARN("%s: Object detection service failed\n", __func__);
@@ -1267,7 +1253,6 @@ int ObjectDetection_Init(ObjectDetection_Callback detections, TrackerDetection_C
         return 0;
     }
 
-    refresh_detection_labels();
     refresh_detection_source_status();
     g_timeout_add_seconds(1, update_trackers, NULL);	
     LOG_TRACE("%s: Exit\n",__func__);

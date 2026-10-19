@@ -145,11 +145,19 @@
                                         </div>
 
                                         <div class="card">
-                                            <div class="card-header d-flex justify-content-between align-items-center py-2">
-                                                <h6 class="card-title mb-0">Experimental Static Objects</h6>
-                                                <div class="form-check form-switch mb-0">
-                                                    <input class="form-check-input" type="checkbox" id="static-objects-experimental-switch">
-                                                </div>
+                                            <div class="card-header py-2">
+                                                <h6 class="card-title mb-0">DataHub Detection Source</h6>
+                                            </div>
+                                            <div class="card-body py-2 px-3">
+                                                <label class="form-label small" for="datahub-topic">Live detection topic</label>
+                                                <select class="form-select form-select-sm" id="datahub-topic">
+                                                    <option value="com.axis.scene.frame.v1">com.axis.scene.frame.v1</option>
+                                                    <option value="com.axis.scene.frame.experimental.static.v0">com.axis.scene.frame.experimental.static.v0 (experimental)</option>
+                                                </select>
+                                                <p class="text-muted small mt-2 mb-2">Saved in Settings. Restart DataQ to apply. The experimental source retains stationary tracks and may change or disappear. Both sources require classification data from the camera; choosing a topic does not enable classification.</p>
+                                                <p class="text-muted small mb-2">These are fixed supported choices, not discovered topics. DataQ also subscribes to com.axis.scene.object_track.v1 for completed-track summaries, not live bounding boxes.</p>
+                                                <div id="datahub-source-status" class="small mb-2" role="status"></div>
+                                                <button type="button" class="btn btn-success btn-sm" id="btn-save-datahub-topic">Save Detection Source</button>
                                             </div>
                                         </div>
 
@@ -292,7 +300,7 @@ $(document).ready(function() {
 
             // Load tracker predictions
             $('#tracker-predictions-switch').prop('checked', !app.settings.scene.tracker_confidence);
-            $('#static-objects-experimental-switch').prop('checked', app.settings.scene.staticObjectsExperimental || false);
+            loadDataHubTopic();
 
             // Load cut-off area
             const cutoffSettings = app.settings.scene.cutoff || {};
@@ -370,12 +378,7 @@ $(document).ready(function() {
         saveSceneSettings();
     });
 
-    $('#static-objects-experimental-switch').on('change', function() {
-        if (!appData) return;
-        appData.settings.scene.staticObjectsExperimental = $(this).is(':checked');
-        saveSceneSettings();
-        showToast('Restart DataQ to change the detection source', 'warning');
-    });
+    $('#btn-save-datahub-topic').on('click', saveDataHubTopic);
 
     // Cut-off area enable switch
     $('#cutoff-enable-switch').on('change', function() {
@@ -449,6 +452,57 @@ $(document).ready(function() {
         areaSelector.hideAreas();
     });
 });
+
+function loadDataHubTopic() {
+    const scene = appData.settings.scene;
+    const topic = scene.dataHubTopic || (scene.staticObjectsExperimental
+        ? 'com.axis.scene.frame.experimental.static.v0' : 'com.axis.scene.frame.v1');
+    const select = document.getElementById('datahub-topic');
+    if (!Array.from(select.options).some(option => option.value === topic)) {
+        const option = document.createElement('option');
+        option.value = topic;
+        option.textContent = topic + ' (unsupported saved topic; choose a supported source)';
+        select.appendChild(option);
+        showToast('Unsupported saved DataHub topic', 'danger');
+    }
+    select.value = topic;
+    $.ajax({
+        type: 'GET', url: 'objectdetections', dataType: 'json', cache: false,
+        success: function(data) {
+            const source = data && data.source;
+            document.getElementById('datahub-source-status').textContent = source
+                ? 'Active: ' + source.topic + ' | ' + (source.connected ? 'Connected' : 'Disconnected') +
+                  ' | ' + source.classification_status
+                : 'Detection source status unavailable.';
+        },
+        error: function() {
+            document.getElementById('datahub-source-status').textContent = 'Could not read detection source status.';
+        }
+    });
+}
+
+function saveDataHubTopic() {
+    if (!appData) return;
+    const topic = document.getElementById('datahub-topic').value;
+    if (topic !== 'com.axis.scene.frame.v1' &&
+        topic !== 'com.axis.scene.frame.experimental.static.v0') {
+        showToast('Choose a supported DataHub frame topic', 'danger');
+        return;
+    }
+    const scene = Object.assign({}, appData.settings.scene, {
+        dataHubTopic: topic,
+        staticObjectsExperimental: topic === 'com.axis.scene.frame.experimental.static.v0'
+    });
+    $.ajax({
+        type: 'POST', url: 'settings', contentType: 'application/json',
+        data: JSON.stringify({ scene: scene }),
+        success: function() {
+            appData.settings.scene = scene;
+            showToast('Detection source saved. Restart DataQ to apply.', 'warning');
+        },
+        error: function() { showToast('Detection source save failed', 'danger'); }
+    });
+}
 
 function saveSceneSettings() {
     if (!appData) return;

@@ -187,60 +187,26 @@ static cJSON *string_set_to_json(GHashTable *set) {
     return list;
 }
 
-static void log_topic_inventory(void) {
-    DHError *error = NULL;
-    DHTopicList *topics = dh_client_get_topic_list(ddh_client, &error);
-    if (!topics) {
-        log_ddh_error(&error, "DDH topic inventory failed");
-        return;
-    }
-
-    uint32_t topic_count = dh_topic_list_get_count(topics);
-    LOG("%s: Device Data Hub advertises %u topics\n", __func__, topic_count);
-    for (uint32_t topic_index = 0; topic_index < topic_count; ++topic_index) {
-        const char *topic_name = dh_topic_list_get_name(topics, topic_index);
-        if (!topic_name) continue;
-        LOG("%s: DDH topic[%u]=%s\n", __func__, topic_index, topic_name);
-        if (!strstr(topic_name, ".scene.")) continue;
-
+static void load_subscribed_topic_definitions(void) {
+    const char *topic_names[] = {active_frame_topic(), DDH_TOPIC};
+    for (size_t index = 0; index < sizeof(topic_names) / sizeof(topic_names[0]); ++index) {
+        const char *topic_name = topic_names[index];
+        DHError *error = NULL;
         DHTopic *topic = dh_client_get_topic(ddh_client, topic_name, &error);
         if (topic) {
             const char *definition = dh_topic_get_json_definition(topic, &error);
             if (definition) {
-                LOG("%s: DDH scene topic definition: %.4096s\n", __func__, definition);
-                if (strcmp(topic_name, active_frame_topic()) == 0 || strcmp(topic_name, DDH_TOPIC) == 0)
-                    cache_topic_definition(topic_name, definition);
+                cache_topic_definition(topic_name, definition);
             } else {
-                log_ddh_error(&error, "DDH scene topic definition failed");
+                LOG_WARN("%s: Failed to read definition for %s\n", __func__, topic_name);
+                log_ddh_error(&error, "DDH subscribed topic definition failed");
             }
             dh_topic_destroy(topic);
         } else {
-            log_ddh_error(&error, "DDH scene topic lookup failed");
+            LOG_WARN("%s: Failed to look up %s\n", __func__, topic_name);
+            log_ddh_error(&error, "DDH subscribed topic lookup failed");
         }
-
-        DHTopicInstanceList *instances = dh_client_get_topic_instances(ddh_client, topic_name, &error);
-        if (!instances) {
-            log_ddh_error(&error, "DDH scene instance inventory failed");
-            continue;
-        }
-        uint32_t instance_count = dh_topic_instance_list_get_count(instances);
-        LOG("%s: DDH scene topic %s advertises %u instances\n",
-            __func__, topic_name, instance_count);
-        for (uint32_t instance_index = 0; instance_index < instance_count; ++instance_index) {
-            const DHTopicInstance *instance = dh_topic_instance_list_get(instances, instance_index);
-            if (!instance) continue;
-            const DHInstanceKeys *keys = dh_topic_instance_get_keys(instance);
-            int64_t channel_id = 0;
-            bool has_channel = keys && dh_instance_keys_get_integer(keys, "channel_id", &channel_id, &error);
-            if (error) log_ddh_error(&error, "DDH scene instance channel lookup failed");
-            LOG("%s: DDH scene instance[%u] channel_id=%s%lld info=%s\n",
-                __func__, instance_index, has_channel ? "" : "unknown/",
-                (long long)channel_id,
-                dh_topic_instance_get_info(instance) ? dh_topic_instance_get_info(instance) : "<none>");
-        }
-        dh_topic_instance_list_destroy(instances);
     }
-    dh_topic_list_destroy(topics);
 }
 
 static double clamp_unit(double value) {
@@ -847,7 +813,7 @@ static int initialize_connection(void) {
         return 0;
     }
     g_atomic_int_set(&ddh_connected, 1);
-    log_topic_inventory();
+    load_subscribed_topic_definitions();
 
     if (!setup_subscription()) {
         destroy_connection();
@@ -916,6 +882,21 @@ void VOD_Set_Static_Object_Mode(bool enabled) {
         return;
     }
     static_object_mode = enabled;
+}
+
+bool VOD_Set_Topic(const char *topic) {
+    if (ddh_client) {
+        LOG_WARN("%s: Topic changes require an application restart\n", __func__);
+        return false;
+    }
+    if (!topic || (strcmp(topic, DDH_FRAME_TOPIC) != 0 &&
+                   strcmp(topic, DDH_STATIC_FRAME_TOPIC) != 0)) {
+        LOG_WARN("%s: Unsupported DataHub frame topic: %s\n",
+                 __func__, topic ? topic : "<missing>");
+        return false;
+    }
+    static_object_mode = strcmp(topic, DDH_STATIC_FRAME_TOPIC) == 0;
+    return true;
 }
 
 bool VOD_Static_Object_Mode(void) {

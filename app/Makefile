@@ -33,4 +33,3 @@ $(PROG1): $(OBJS1)
 
 clean:
 	rm -rf $(PROGS) *.o $(LIBDIR) *.eap* *_LICENSE.txt manifest.json package.conf* param.conf
-

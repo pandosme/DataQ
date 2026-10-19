@@ -1,0 +1,22 @@
+{
+    "schemaVersion": "2.0.0",
+    "acapPackageConf": {
+        "setup": {
+            "appName": "dataqprobe",
+            "friendlyName": "DataQ OS13 Detection Probe",
+            "vendor": "Fred Juhlin",
+            "vendorId": "6d8351dbbe",
+            "vendorUrl": "https://pandosme.github.io",
+            "version": "3.3.0",
+            "runMode": "never",
+            "compatibleOsVersions": [{"min": "13.0", "max": "13.99"}]
+        }
+    },
+    "resources": {
+        "linux": {
+            "user": {
+                "groups": ["video"]
+            }
+        }
+    }
+}

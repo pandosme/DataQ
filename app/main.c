@@ -1572,6 +1572,11 @@ void HandleVersionUpdateConfigurations(cJSON* settings) {
         cJSON_AddTrueToObject(scene, "tracker_confidence");
     if (!cJSON_GetObjectItem(scene, "staticObjectsExperimental"))
         cJSON_AddFalseToObject(scene, "staticObjectsExperimental");
+    if (!cJSON_GetObjectItem(scene, "dataHubTopic"))
+        cJSON_AddStringToObject(scene, "dataHubTopic",
+            cJSON_IsTrue(cJSON_GetObjectItem(scene, "staticObjectsExperimental"))
+                ? "com.axis.scene.frame.experimental.static.v0"
+                : "com.axis.scene.frame.v1");
     if (!cJSON_GetObjectItem(scene, "staticObjectMinAge"))
         cJSON_AddNumberToObject(scene, "staticObjectMinAge", 1.0);
     if (!cJSON_GetObjectItem(scene, "hanging_objects"))

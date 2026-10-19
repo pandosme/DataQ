@@ -162,16 +162,17 @@
                                 <div class="card mb-3" id="dataHubCapabilities" style="display:none;">
                                     <div class="card-header"><h5 class="card-title mb-0">Data Hub Capabilities</h5></div>
                                     <div class="card-body py-2">
-                                        <div class="small text-muted mb-1">Advertised labels</div>
-                                        <div id="dataHubLabels" class="d-flex flex-wrap gap-1 mb-3"></div>
-                                        <div class="small text-muted mb-1">Advertised properties</div>
+                                        <div class="small text-muted mb-1">Topic schema properties</div>
                                         <div id="dataHubProperties" class="d-flex flex-wrap gap-1"></div>
                                     </div>
                                 </div>
 
                                 <div class="card">
                                     <div class="card-header"><h5 class="card-title mb-0">Label Filter</h5></div>
-                                    <div id="labelSelector" class="card-body"></div>
+                                    <div class="card-body">
+                                        <p class="text-muted small">Labels are predefined by DataQ, not discovered from DataHub. Available detections depend on the camera and firmware. Uncheck a label to exclude it.</p>
+                                        <div id="labelSelector"></div>
+                                    </div>
                                 </div>
 
                             </div><!-- /right col -->
@@ -272,9 +273,8 @@ function setPublishToolsVisible(enabled) {
 
 function renderDataHubCapabilities(source) {
     if (!source || source.transport !== 'device-data-hub') return;
-    const labels = Array.isArray(source.advertised_labels) ? source.advertised_labels.slice().sort() : [];
     const properties = Array.isArray(source.advertised_properties) ? source.advertised_properties.slice().sort() : [];
-    if (!labels.length && !properties.length) return;
+    if (!properties.length) return;
 
     const renderBadges = function (elementId, values) {
         const target = document.getElementById(elementId);
@@ -286,7 +286,6 @@ function renderDataHubCapabilities(source) {
             target.appendChild(badge);
         });
     };
-    renderBadges('dataHubLabels', labels);
     renderBadges('dataHubProperties', properties);
     document.getElementById('dataHubCapabilities').style.display = '';
 }
@@ -479,34 +478,25 @@ $('#btn-save').click(function () {
 /* ── Labels ──────────────────────────────────────────────────────── */
 function buildLabelSelector(labels) {
     new LabelSelector('labelSelector', labels, app.settings.scene.ignoreClass || [], function (sel) {
-        app.settings.scene.ignoreClass = sel;
+        const unlisted = (app.settings.scene.ignoreClass || []).filter(function (label) {
+            return !labels.includes(label);
+        });
+        app.settings.scene.ignoreClass = unlisted.concat(sel);
         $.ajax({ type: 'POST', url: 'settings', contentType: 'application/json',
-            data: JSON.stringify({ scene: app.settings.scene }) });
+            data: JSON.stringify({ scene: app.settings.scene }),
+            success: function () { showToast('Label filter saved', 'info'); },
+            error: function () { showToast('Label filter save failed', 'danger'); }
+        });
     });
 }
 
-function renderLabelSelector(labels, retryCount) {
-    var el = document.getElementById('labelSelector');
-    retryCount = retryCount || 0;
-    if (labels && labels.length) { buildLabelSelector(labels); return; }
-    el.innerHTML = '<p class="text-muted small">Waiting for Object Detection…</p>';
-    $.ajax({ type: 'GET', url: 'status', dataType: 'json', cache: false,
-        success: function (status) {
-            var fetched = (status && status.detections && Array.isArray(status.detections.labels))
-                ? status.detections.labels : [];
-            if (fetched.length) {
-                buildLabelSelector(fetched);
-            } else if (retryCount < 10) {
-                setTimeout(function () { renderLabelSelector([], retryCount + 1); }, 3000);
-            } else {
-                el.innerHTML = '<p class="text-muted small">No labels available.</p>';
-            }
-        },
-        error: function () {
-            if (retryCount < 10) setTimeout(function () { renderLabelSelector([], retryCount + 1); }, 3000);
-            else el.innerHTML = '<p class="text-muted small">Could not load labels.</p>';
-        }
-    });
+function renderLabelSelector(labels) {
+    if (Array.isArray(labels) && labels.length) {
+        buildLabelSelector(labels);
+        return;
+    }
+    document.getElementById('labelSelector').textContent = 'Could not load the predefined label list.';
+    showToast('Could not load the predefined label list', 'danger');
 }
 
 /* ── Detection overlay ───────────────────────────────────────────── */
