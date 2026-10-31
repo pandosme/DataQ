@@ -39,7 +39,7 @@ DataQ makes integration and solution development easier by publishing purpose-bu
 - Axis Radar D2110 or D2210
 
 **Both**
-- MQTT Broker with WebSocket support
+- MQTT Broker (browser WebSocket support is not required)
 - MQTT client for data consumption
 
 ***
@@ -87,9 +87,50 @@ classes depend on the camera and firmware. Topic schema properties are shown
 separately for diagnostics. The same fixed list is used in the status API and
 MQTT connect metadata.
 
+Video pages size the stream and overlay from the camera's sensor aspect ratio,
+including panoramic formats such as 2:1, rather than treating unknown ratios as
+16:9. For example, a 2:1 sensor uses a 1280x640 stream and an 800x400 overlay.
+This applies to detections, paths, trackers, occupancy, advanced settings,
+anomaly settings, and geospace calibration. Existing 16:9, 4:3, 1:1, and 16:10
+stream sizes are preserved.
+
+Live-data pages use read-only camera Server-Sent Events (SSE) feeds under
+`/local/dataq/realtime/`. They forward only messages that
+DataQ successfully publishes to the configured MQTT broker; clients cannot
+select topics or send commands. The listener binds to loopback and is exposed
+through the camera's admin-protected reverse proxy. The tested camera proxy
+removes WebSocket upgrade headers, so this feed uses ordinary HTTP streaming
+with browser-managed reconnection and ten-second heartbeat comments instead.
+The client also retries terminal HTTP failures, such as a proxy 503 while DataQ
+restarts. HTTP streaming and heartbeat delivery have been verified on
+`front.internal`; repeat this check on other camera/AXIS OS versions.
+Overview and Detections receive detections; Paths and Advanced receive paths;
+Trackers receives trackers; Occupancy receives detections and occupancy updates;
+Geospace receives trackers and geospace updates; Events receives events.
+Pages without live data do not open a stream. At most sixteen event streams are accepted.
+Each SSE message wraps the original MQTT topic and unchanged payload string in
+`{"topic":"...","payload":"..."}`. The server fixes each feed's topic types and
+camera serial; clients cannot choose arbitrary topics.
+Only GET requests to the fixed feed are supported; query parameters, request
+bodies, and cross-origin requests are rejected. Same-origin validation uses
+Origin or, for same-origin EventSource requests without Origin, Referer.
+The MQTT page configures only camera-to-broker publishing; browser WS/WSS
+port and TLS settings are no longer used or offered. Legacy saved settings can
+remain without effect. MQTT publishing must remain connected for live updates.
+For HTTPS pages, the browser must already trust
+the camera certificate (including accepting any self-signed certificate
+warning); the app cannot override browser certificate validation.
+On HTTP pages the feed uses HTTP, without TLS or certificates. A connection
+failure message is not a certificate diagnosis; check the browser's handshake
+response and the DataQ log. Listener startup errors are logged by DataQ.
+
 Run the selector and source-setting regression tests with
-`node --test scripts/test_detection_labels.js scripts/test_datahub_topic.js scripts/test_package_identity.js`
+`node --test scripts/test_detection_labels.js scripts/test_datahub_topic.js scripts/test_package_identity.js scripts/test_video_geometry.js scripts/test_realtime_stream.js`
 (Node.js 18 or newer and a C compiler).
+For a native streaming integration test against the pinned CivetWeb v1.16
+source, run `CIVETWEB_SOURCE=/path/to/civetweb node scripts/test_realtime_native.js`.
+It starts a loopback listener on port 39081 and checks feed isolation, exact
+payload preservation, heartbeat delivery, client limits, and read-only requests.
 
 This release uses the lowercase technical package name and executable `dataq`
 while retaining the display name **DataQ** and the `dataq/#` MQTT topic prefix.
@@ -456,14 +497,16 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 - [Mosquitto](https://mosquitto.org/)  
   Add the following to your mosquitto.conf
   ```
-  listener 1884
-  protocol websockets
+  listener 1883
+  protocol mqtt
   ```
 - [Node-RED AEDES](https://flows.nodered.org/node/node-red-contrib-aedes)  
-  Bind WS port 1884 in the AEDES settings
+  Enable its MQTT TCP listener and enter that port in DataQ's MQTT settings.
 
 ### Requirements
-- WebSocket support for data visualization in the user interface
+- Configure the camera's broker address, port, credentials, and TLS as required.
+- The browser receives live data from the camera over same-origin HTTP/HTTPS
+  SSE; no broker WebSocket listener or browser broker credentials are needed.
 
 
 > **Note**: This ACAP deprecates and replaces SIMQTT, ObjectTracker, ObjectPath and Occupancy  

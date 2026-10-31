@@ -1,7 +1,4 @@
 {
-	"WS_Port": 1884,
-	"WSS_Port": 443,
-	"tls": false,
 	"publish": {
 		"events": false,
 		"detections": true,

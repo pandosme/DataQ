@@ -7,7 +7,7 @@
             "vendor": "fred@juhlin.me",
 			"vendorId": "6d8351dbbe",
             "runMode": "respawn",
-			"version": "4.0.0",
+			"version": "4.1.0",
             "vendorUrl": "https://pandosme.github.io",			
 			"compatibleOsVersions": [
 				{
@@ -26,6 +26,13 @@
 				{"name": "certs","access": "admin","type": "fastCgi"},
 				{"name": "objectdetections","access": "admin","type": "fastCgi"},
 				{"name": "geospace","access": "admin","type": "fastCgi"}
+			],
+			"reverseProxy": [
+				{
+					"apiPath": "realtime",
+					"target": "http://localhost:39081/",
+					"access": "admin"
+				}
 			]
 		}
     },

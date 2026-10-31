@@ -11,7 +11,7 @@
     </style>
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
-    <script src="js/paho-mqtt-min.js"></script>
+    <script src="js/realtime.js"></script>
 </head>
 <body>
 <div class="d-flex" id="wrapper">
@@ -126,7 +126,6 @@
 </div>
 
 <script>
-let MQTT_Client = 0;
 var app = null;
 let messages = [];
 
@@ -178,7 +177,7 @@ $(document).ready(function() {
             populateTopics();
 
             if( app.status.mqtt.connected ) {
-                ConnectWebSocketClient();
+                ConnectRealtimeStream();
             } else {
                 setTimeout(() => {
 					updateConnectionStatus('disconnected');
@@ -193,36 +192,8 @@ $(document).ready(function() {
     });
 });
 
-function ConnectWebSocketClient() {
-	updateConnectionStatus('connecting');
-	const clientID = "WS-" + app.manifest.acapPackageConf.setup.appName + "-" + app.device.serial + "-" + Math.floor(Math.random() * 10000);
-	if(MQTT_Client)
-		delete MQTT_Client;
-
-	// Use WSS if page is loaded over HTTPS
-
-	var tls = app.settings.tls;
-	if( location.protocol === 'https:')
-		tls = true;
-	var port = tls?app.settings.WSS_Port:app.settings.WS_Port;
-
-	MQTT_Client = new Paho.MQTT.Client(app.mqtt.address, port, clientID);
-
-	MQTT_Client.onConnectionLost = onConnectionLost;
-	MQTT_Client.onMessageArrived = onMessageArrived;
-	var connectionOptions = {
-		useSSL: tls,
-		timeout: 3,
-		onSuccess: onConnect,
-		onFailure: onFailure
-	};
-
-	if(app.mqtt.user && app.mqtt.user.length)
-		connectionOptions.userName = app.mqtt.user;
-	if(app.mqtt.password && app.mqtt.password.length)
-		connectionOptions.password = app.mqtt.password;
-
-	MQTT_Client.connect(connectionOptions);
+function ConnectRealtimeStream() {
+    connectCameraFeed('events', onMessageArrived, updateConnectionStatus);
 }
 
 function updateConnectionStatus(status) {
@@ -245,29 +216,11 @@ function updateConnectionStatus(status) {
     }
 }
 
-function onConnect() {
-	updateConnectionStatus('connected');
-	var topic = app.mqtt.preTopic + "/event/" + app.device.serial + "/#";
-	MQTT_Client.subscribe(topic);
-}
 
-function onFailure(message) {
-	console.log("onFailure");
-	updateConnectionStatus('disconnected');
-	showToast(message.errorMessage + "Check WebSocket connection in MQTT Settings","warning");
-}
 
-function onConnectionLost(responseObject) {
-	if (responseObject.errorCode !== 0) {
-		showToast(responseObject.errorMessage, "warning");
-		updateConnectionStatus('disconnected');
-		// Attempt to reconnect after 5 seconds
-		setTimeout(() => {
-			console.log("Attempting to reconnect...");
-			ConnectWebSocketClient();
-		}, 5000);
-	}
-}
+
+
+
 
 document.getElementById('topicsList').addEventListener('change', function(event) {
     if (event.target.type === 'checkbox') {

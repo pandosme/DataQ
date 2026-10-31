@@ -32,6 +32,7 @@
 #include "ObjectDetection.h"
 #include "GeoSpace.h"
 #include "Stitch.h"
+#include "RealtimeStream.h"
 // VOD.h removed - label list sourced from ObjectDetection_Labels()
 
 #define APP_PACKAGE "dataq"
@@ -1677,7 +1678,9 @@ int main(void) {
 
 	ACAP_EVENTS_Add_Event("anomaly", "DataQ: Anomaly", 1);
     ACAP_HTTP_Node("objectdetections", HTTP_ObjectDetections);
-    main_loop = g_main_loop_new(NULL, FALSE);
+	if (!RealtimeStream_Init())
+	    LOG_WARN("Read-only detection SSE did not start\n");
+	main_loop = g_main_loop_new(NULL, FALSE);
     GSource *signal_source = g_unix_signal_source_new(SIGTERM);
     if (signal_source) {
         g_source_set_callback(signal_source, signal_handler, NULL, NULL);
@@ -1697,6 +1700,8 @@ int main(void) {
     LOG("Object detection cleanup complete\n");
     MQTT_Cleanup();
     LOG("MQTT cleanup complete\n");
+    RealtimeStream_Cleanup();
+    LOG("Realtime SSE cleanup complete\n");
     closelog();
     return 0;
 }

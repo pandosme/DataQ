@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="css/app.css">
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
-    <script src="js/paho-mqtt-min.js"></script>
+    <script src="js/realtime.js"></script>
 </head>
 <body>
 <div class="d-flex" id="wrapper">
@@ -147,7 +147,6 @@
 </div>
 <script>
 
-let MQTT_Client = 0;
 var app = null;
 let lastDetectionTime = 0;
 let detectionTimeout = null;
@@ -175,7 +174,7 @@ $(document).ready(function() {
 			// Update ACAP MQTT status
 			if (app.status.mqtt.connected) {
 				$('#acapStatus').removeClass('bg-danger').addClass('bg-success').text('Connected');
-				ConnectWebSocketClient();
+				ConnectRealtimeStream();
 			} else {
 				$('#acapStatus').removeClass('bg-success').addClass('bg-danger').text('Disconnected');
 				setTimeout(() => {
@@ -271,41 +270,20 @@ $(document).ready(function() {
 		$('#selectAll').prop('checked', totalCheckboxes === checkedCheckboxes);
 	}
 
-	function ConnectWebSocketClient() {
-		const clientID = "WS-" + app.manifest.acapPackageConf.setup.appName + "-" + app.device.serial + "-" + Math.floor(Math.random() * 10000);
-		if(MQTT_Client)
-			delete MQTT_Client;
-
-		var tls = app.settings.tls;
-		if (location.protocol === 'https:')
-			tls = true;
-		var port = tls ? app.settings.WSS_Port : app.settings.WS_Port;
-
-		MQTT_Client = new Paho.MQTT.Client(app.mqtt.address, port, clientID);
-
-		MQTT_Client.onConnectionLost = onConnectionLost;
-		MQTT_Client.onMessageArrived = onMessageArrived;
-		var connectionOptions = {
-			useSSL: tls,
-			timeout: 3,
-			onSuccess: onConnect,
-			onFailure: onFailure
-		};
-
-		if(app.mqtt.user && app.mqtt.user.length)
-			connectionOptions.userName = app.mqtt.user;
-		if(app.mqtt.password && app.mqtt.password.length)
-			connectionOptions.password = app.mqtt.password;
-
-		MQTT_Client.connect(connectionOptions);
+	function ConnectRealtimeStream() {
+		connectCameraFeed('detections', onMessageArrived, function (status) {
+			$('#webStatus').removeClass('bg-danger bg-success')
+				.addClass(status === 'connected' ? 'bg-success' : 'bg-danger')
+				.text(status === 'connected' ? 'Connected' : 'Disconnected');
+			if (status === 'connected') {
+				$('#liveDataAlert').addClass('d-none').removeClass('show');
+			} else if (status === 'disconnected') {
+				showLiveDataMessage('Camera event stream disconnected. Retrying.');
+			}
+		});
 	}
 
-	function onConnect() {
-		$('#webStatus').removeClass('bg-danger').addClass('bg-success').text('Connected');
-		// Subscribe to detections topic for live status
-		var topic = app.mqtt.preTopic + '/detections/' + app.device.serial;
-		MQTT_Client.subscribe(topic);
-	}
+
 
 	function onMessageArrived(message) {
 		try {
@@ -321,19 +299,9 @@ $(document).ready(function() {
 		} catch(e) {}
 	}
 
-	function onFailure(message) {
-		$('#webStatus').removeClass('bg-success').addClass('bg-danger').text('Disconnected');
-		showLiveDataMessage("Live data visualization is temporarily unavailable - Web client is not connected to broker.");
-		showToast("Web page not connected. " + message.errorMessage + " Check WebSocket connection in MQTT Settings","warning");
-	}
 
-	function onConnectionLost(responseObject) {
-		if (responseObject.errorCode !== 0) {
-			$('#webStatus').removeClass('bg-success').addClass('bg-danger').text('Disconnected');
-			showLiveDataMessage("Live data visualization is temporarily unavailable - Web client is not connected to broker.");
-			showToast("Web page lost connection. " + responseObject.errorMessage,"warning");
-		}
-	}
+
+
 });
 
 function showToast(message, type = 'danger') {
