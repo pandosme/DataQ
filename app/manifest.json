@@ -1,14 +1,20 @@
 {
-    "schemaVersion": "1.7.3",
+	   "schemaVersion": "2.2.0",
     "acapPackageConf": {
         "setup": {
-            "friendlyName": "DataQ",
-            "appName": "DataQ",
-            "vendor": "Fred Juhlin",
-            "embeddedSdkVersion": "3.0",
-            "vendorUrl": "https://pandosme.github.io",
+			"friendlyName": "DataQ",
+			"appName": "dataq",
+            "vendor": "fred@juhlin.me",
+			"vendorId": "6d8351dbbe",
             "runMode": "respawn",
-            "version": "3.3.1"
+			"version": "4.1.0",
+            "vendorUrl": "https://pandosme.github.io",			
+			"compatibleOsVersions": [
+				{
+					"min": "12",
+					"max": "13"
+				}
+			]
         },
         "configuration": {
 			"settingPage": "index.html",
@@ -20,16 +26,23 @@
 				{"name": "certs","access": "admin","type": "fastCgi"},
 				{"name": "objectdetections","access": "admin","type": "fastCgi"},
 				{"name": "geospace","access": "admin","type": "fastCgi"}
+			],
+			"reverseProxy": [
+				{
+					"apiPath": "realtime",
+					"target": "http://localhost:39081/",
+					"access": "admin"
+				}
 			]
 		}
     },
 	"resources": {
+		"deviceDataHub": {
+			"enabled": true
+		},
 		"dbus": {
 			"requiredMethods": [
-				"com.axis.HTTPConf1.VAPIXServiceAccounts1.GetCredentials",
-				"com.axis.VideoObjectDetection1.Scene.SubscribeSocket",
-				"com.axis.VideoObjectDetection1.Scene.UnsubscribeSocket",
-				"com.axis.VideoObjectDetection1.Scene.GetAll"
+				"com.axis.HTTPConf1.VAPIXServiceAccounts1.GetCredentials"
 			]
 		}
 	}

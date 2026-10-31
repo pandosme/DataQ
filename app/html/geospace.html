@@ -10,7 +10,8 @@
   <script src="js/jquery-3.7.1.min.js"></script>
   <script src="js/bootstrap.bundle.min.js"></script>
   <script src="js/media-stream-player.min.js"></script>
-  <script src="js/paho-mqtt-min.js"></script>
+  <script src="js/video-geometry.js"></script>
+  <script src="js/realtime.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/9.4.4/math.js"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
@@ -162,8 +163,6 @@ var width = 800;
 var height = 450;
 var forcePublish = false;
 
-let MQTT_Client = null;
-const mqttReconnectInterval = 5000;
 
 function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, function(ch) {
@@ -253,7 +252,7 @@ async function loadAppConfig() {
 		});
         initializeVideo();
 		if( App.status.mqtt.connected ) {
-			ConnectWebSocketClient();
+			ConnectRealtimeStream();
 		} else {
 			setTimeout(() => {
 				updateConnectionStatus('disconnected');
@@ -387,23 +386,10 @@ function initializeSavedMarkers() {
 }
 
 function initializeVideo() {
-	width = 800;
-	height = 450;
-	var videoWidth = 1280;
-	var videoHeight = 720;
-
-	switch (App.device.aspect) {
-		case '4:3': width = 800; height = 600; videoWidth = 800; videoHeight = 600;break;
-		case '1:1': width = 800; height = 800; videoWidth = 640; videoHeight = 640;break;
-		case '16:10': width = 800; height = 500; videoWidth = 800; videoHeight = 500;break;
-		default: width = 800; height = 450; videoWidth = 1280; videoHeight = 720;break;
-	}
-
-	if( App.device.rotation === 90 || App.device.rotation === 270 ) {
-		var temp = width;
-		width = height;
-		height = temp;
-	}
+	const geometry = getVideoGeometry(AppState.videoAspect, App.settings.scene.rotation);
+	width = geometry.width;
+	height = geometry.height;
+	const { videoWidth, videoHeight } = geometry;
 
 	$("#video-view").css("width", width + "px");
 	$("#video-view").css("height", height + "px");
@@ -1008,11 +994,8 @@ function updateAllMarkerPositions() {
 }
 
 function getVideoDimensions(aspect) {
-    switch(aspect) {
-        case '4:3': return [800, 600];
-        case '1:1': return [640, 640];
-        default: return [1280, 720];
-    }
+    const { videoWidth, videoHeight } = getVideoGeometry(aspect);
+    return [videoWidth, videoHeight];
 }
 
 function transformVideoToGeo(x, y) {
@@ -1069,36 +1052,9 @@ function updateModeUI() {
     $('#' + AppState.currentMode + 'ModeBtn').addClass('active btn-primary');
 }
 
-// MQTT Functions
-function ConnectWebSocketClient() {
-	const clientID = "WS-" + App.manifest.acapPackageConf.setup.appName + "-" + App.device.serial + "-" + Math.floor(Math.random() * 10000);
-	if(MQTT_Client)
-		delete MQTT_Client;
-
-	// Use WSS if page is loaded over HTTPS
-
-	var tls = App.settings.tls;
-	if( location.protocol === 'https:')
-		tls = true;
-	var port = tls?App.settings.WSS_Port:App.settings.WS_Port;
-
-	MQTT_Client = new Paho.MQTT.Client(App.mqtt.address, port, clientID);
-
-	MQTT_Client.onConnectionLost = onConnectionLost;
-	MQTT_Client.onMessageArrived = onMessageArrived;
-	var connectionOptions = {
-		useSSL: tls,
-		timeout: 3,
-		onSuccess: onConnect,
-		onFailure: onFailure
-	};
-
-	if(App.mqtt.user && App.mqtt.user.length)
-		connectionOptions.userName = App.mqtt.user;
-	if(App.mqtt.password && App.mqtt.password.length)
-		connectionOptions.password = App.mqtt.password;
-
-	MQTT_Client.connect(connectionOptions);
+// Camera event stream
+function ConnectRealtimeStream() {
+    connectCameraFeed('geospace', onMessageArrived, updateConnectionStatus);
 }
 
 function updateConnectionStatus(status) {
@@ -1121,28 +1077,11 @@ function updateConnectionStatus(status) {
     }
 }
 
-function onConnect() {
-	updateConnectionStatus('connected');
-	MQTT_Client.subscribe(App.mqtt.preTopic + "/tracker/" + App.device.serial);
-	MQTT_Client.subscribe(App.mqtt.preTopic + "/geospace/" + App.device.serial);
-}
 
-function onFailure(message) {
-	updateConnectionStatus('disconnected');
-	showToast( message.errorMessage + "Check WebSocket connection in MQTT Settings","warning");
-}
 
-function onConnectionLost(responseObject) {
-	if (responseObject.errorCode !== 0) {
-		showToast(responseObject.errorMessage, "warning");
-		updateConnectionStatus('disconnected');
-		// Attempt to reconnect after 5 seconds
-		setTimeout(() => {
-			console.log("Attempting to reconnect...");
-			ConnectWebSocketClient();
-		}, 5000);
-	}
-}
+
+
+
 
 var detections = {};
 

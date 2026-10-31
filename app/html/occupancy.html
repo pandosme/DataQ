@@ -9,7 +9,8 @@
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
     <script src="js/media-stream-player.min.js"></script>
-    <script src="js/paho-mqtt-min.js"></script>
+    <script src="js/video-geometry.js"></script>
+    <script src="js/realtime.js"></script>
     <style>
         #area-canvas { cursor: default; }
         #area-canvas.draw-mode { cursor: crosshair; }
@@ -194,7 +195,6 @@
 /* ─────────────────────────────────────────────────────────────────── */
 const AREA_COLORS = ['#e74c3c','#3498db','#2ecc71','#f39c12','#9b59b6','#1abc9c','#e67e22','#34495e'];
 
-let MQTT_Client  = 0;
 let app          = null;
 let videoW       = 800;
 let videoH       = 450;
@@ -664,22 +664,10 @@ function startPolling() {
 }
 
 /* ─────────────────────────────────────────────────────────────────── */
-/* MQTT                                                                 */
+/* Camera event stream                                                  */
 /* ─────────────────────────────────────────────────────────────────── */
-function ConnectWebSocketClient() {
-    updateConnectionStatus('connecting');
-    const clientID = 'WS-' + app.manifest.acapPackageConf.setup.appName + '-' +
-                     app.device.serial + '-' + Math.floor(Math.random() * 10000);
-    if (MQTT_Client) { try { MQTT_Client.disconnect(); } catch(e) {} }
-    const tls  = app.settings.tls || location.protocol === 'https:';
-    const port = tls ? app.settings.WSS_Port : app.settings.WS_Port;
-    MQTT_Client = new Paho.MQTT.Client(app.mqtt.address, port, clientID);
-    MQTT_Client.onConnectionLost = onConnectionLost;
-    MQTT_Client.onMessageArrived = onMessageArrived;
-    const opts = { useSSL: tls, timeout: 3, onSuccess: onConnect, onFailure: onFailure };
-    if (app.mqtt.user     && app.mqtt.user.length)     opts.userName = app.mqtt.user;
-    if (app.mqtt.password && app.mqtt.password.length) opts.password = app.mqtt.password;
-    MQTT_Client.connect(opts);
+function ConnectRealtimeStream() {
+    connectCameraFeed('occupancy', onMessageArrived, updateConnectionStatus);
 }
 
 function updateConnectionStatus(status) {
@@ -694,30 +682,16 @@ function updateConnectionStatus(status) {
     }
 }
 
-function onConnect() {
-    updateConnectionStatus('connected');
-    const pre = app.mqtt.preTopic, ser = app.device.serial;
-    MQTT_Client.subscribe(pre + '/detections/' + ser);
-    MQTT_Client.subscribe(pre + '/occupancy/' + ser);
-    MQTT_Client.subscribe(pre + '/occupancy/' + ser + '/#');
-}
 
-function onFailure(message) {
-    updateConnectionStatus('disconnected');
-    showToast(message.errorMessage + ' — check WebSocket settings', 'warning');
-}
 
-function onConnectionLost(responseObject) {
-    if (responseObject.errorCode !== 0) {
-        showToast(responseObject.errorMessage, 'warning');
-        updateConnectionStatus('disconnected');
-        setTimeout(() => ConnectWebSocketClient(), 5000);
-    }
-}
+
+
+
 
 function onMessageArrived(message) {
-    const parts   = message.topic.split('/');
-    const section = parts[1];
+    const parts = message.topic.split('/');
+    const serialIndex = parts.lastIndexOf(app.device.serial);
+    const section = parts[serialIndex - 1];
     let payload;
     try { payload = JSON.parse(message.payloadString); } catch(e) { return; }
     if (!payload) return;
@@ -741,15 +715,10 @@ function onMessageArrived(message) {
 /* Video                                                                */
 /* ─────────────────────────────────────────────────────────────────── */
 function PlayVideo(aspect, rotation) {
-    videoW = 800; videoH = 450;
-    let vW = 1280, vH = 720;
-    switch (aspect) {
-        case '4:3':   videoW = 800; videoH = 600; vW = 800;  vH = 600; break;
-        case '1:1':   videoW = 800; videoH = 800; vW = 640;  vH = 640; break;
-        case '16:10': videoW = 800; videoH = 500; vW = 800;  vH = 500; break;
-        default:      videoW = 800; videoH = 450; vW = 1280; vH = 720; break;
-    }
-    if (rotation === 90 || rotation === 270) { const t = videoW; videoW = videoH; videoH = t; }
+    const geometry = getVideoGeometry(aspect, rotation);
+    videoW = geometry.width;
+    videoH = geometry.height;
+    const { videoWidth: vW, videoHeight: vH } = geometry;
     $('#video-view').css({ width: videoW + 'px', height: videoH + 'px' });
     const secure = location.protocol === 'https:' ? ' secure' : '';
     const player = '<media-stream-player hostname="' + window.location.hostname + '"'
@@ -964,7 +933,7 @@ $(document).ready(function() {
             document.getElementById('btn-cancel-draw').addEventListener('click', cancelDrawMode);
 
             if (app.status.mqtt && app.status.mqtt.connected) {
-                ConnectWebSocketClient();
+                ConnectRealtimeStream();
             } else {
                 setTimeout(() => {
                     updateConnectionStatus('disconnected');

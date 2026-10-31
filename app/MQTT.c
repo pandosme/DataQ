@@ -21,6 +21,7 @@ typedef struct MQTTPersistence_afterRead MQTTPersistence_afterRead;
 #include "MQTT.h"
 #include "MQTTAsync.h"
 #include "CERTS.h"
+#include "RealtimeStream.h"
 
 #define LOG(fmt, ...) syslog(LOG_INFO, fmt, ##__VA_ARGS__); printf(fmt, ##__VA_ARGS__)
 #define LOG_WARN(fmt, ...) syslog(LOG_WARNING, fmt, ##__VA_ARGS__); printf(fmt, ##__VA_ARGS__)
@@ -374,8 +375,11 @@ MQTT_Publish(const char *topic, const char *payload, int qos, int retained) {
     opts.context = mqtt_client;
 
     int rc = mqtt.sendMessage(mqtt_client, fullTopic, &pubmsg, &opts);
-    if( rc != MQTTASYNC_SUCCESS )
+    if (rc != MQTTASYNC_SUCCESS) {
         LOG_TRACE("%s: Published failed\n",__func__);
+    } else {
+        RealtimeStream_Publish(fullTopic, payload);
+    }
 
     return (rc == MQTTASYNC_SUCCESS);
 }

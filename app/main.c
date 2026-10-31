@@ -32,9 +32,10 @@
 #include "ObjectDetection.h"
 #include "GeoSpace.h"
 #include "Stitch.h"
+#include "RealtimeStream.h"
 // VOD.h removed - label list sourced from ObjectDetection_Labels()
 
-#define APP_PACKAGE "DataQ"
+#define APP_PACKAGE "dataq"
 
 #define LOG(fmt, args...)      { syslog(LOG_INFO, fmt, ## args); printf(fmt, ## args); }
 #define LOG_WARN(fmt, args...) { syslog(LOG_WARNING, fmt, ## args); printf(fmt, ## args); }
@@ -99,9 +100,14 @@ cJSON* ProcessPaths(cJSON* tracker) {
     if (!PathCache)
         PathCache = cJSON_CreateObject();
 
-    const char* id = cJSON_GetObjectItem(tracker, "id") ?
-                     cJSON_GetObjectItem(tracker, "id")->valuestring : 0;
-    if (!id) return 0;
+    cJSON* id_item = cJSON_GetObjectItem(tracker, "id");
+    char id[64];
+    if (cJSON_IsString(id_item) && id_item->valuestring)
+        snprintf(id, sizeof(id), "%s", id_item->valuestring);
+    else if (cJSON_IsNumber(id_item))
+        snprintf(id, sizeof(id), "%d", id_item->valueint);
+    else
+        return 0;
 
     const char* class = cJSON_GetObjectItem(tracker, "class") ?
                         cJSON_GetObjectItem(tracker, "class")->valuestring : 0;
@@ -160,7 +166,7 @@ cJSON* ProcessPaths(cJSON* tracker) {
                           cJSON_GetObjectItem(tracker, "birth")->valuedouble : currentTimestamp;
         cJSON_AddNumberToObject(path, "timestamp", birthTime);
         cJSON_AddNumberToObject(path, "dwell", 0);
-        cJSON_AddStringToObject(path, "id", id);
+        cJSON_AddItemToObject(path, "id", cJSON_Duplicate(id_item, 1));
 
         cJSON* face = cJSON_GetObjectItem(tracker, "face");
         if (face) cJSON_AddBoolToObject(path, "face", cJSON_IsTrue(face));
@@ -640,7 +646,8 @@ void Tracker_Data(cJSON *tracker, int timer) {
         if (geo_ok || !is_active) {
             cJSON* geospaceObject = cJSON_CreateObject();
             cJSON* geoId = cJSON_GetObjectItem(tracker, "id");
-            if (geoId && geoId->valuestring) cJSON_AddStringToObject(geospaceObject, "id", geoId->valuestring);
+            if (geoId && (cJSON_IsString(geoId) || cJSON_IsNumber(geoId)))
+                cJSON_AddItemToObject(geospaceObject, "id", cJSON_Duplicate(geoId, 1));
             if (geoActive) cJSON_AddItemToObject(geospaceObject, "active", cJSON_Duplicate(geoActive, 1));
             if (geo_ok) {
                 cJSON_AddNumberToObject(geospaceObject, "lat", round(lat * 1e6) / 1e6);
@@ -1491,6 +1498,7 @@ static void HTTP_ObjectDetections(const ACAP_HTTP_Response response, const ACAP_
     cJSON *object_detection_status = ACAP_STATUS_Group("objectdetection");
     cJSON *detections_status = ACAP_STATUS_Group("detections");
     cJSON *labels = ObjectDetection_Labels();
+    cJSON *source_status = ObjectDetection_Source_Status();
 
     if (object_detection_status)
         cJSON_AddItemToObject(result, "objectdetection", cJSON_Duplicate(object_detection_status, 1));
@@ -1498,6 +1506,8 @@ static void HTTP_ObjectDetections(const ACAP_HTTP_Response response, const ACAP_
         cJSON_AddItemToObject(result, "detections", cJSON_Duplicate(detections_status, 1));
     if (labels)
         cJSON_AddItemToObject(result, "labels", labels);
+    if (source_status)
+        cJSON_AddItemToObject(result, "source", source_status);
 
     ACAP_HTTP_Respond_JSON(response, result);
     cJSON_Delete(result);
@@ -1561,6 +1571,15 @@ void HandleVersionUpdateConfigurations(cJSON* settings) {
         cJSON_AddNumberToObject(scene, "maxIdle", 0);
     if (!cJSON_GetObjectItem(scene, "tracker_confidence"))
         cJSON_AddTrueToObject(scene, "tracker_confidence");
+    if (!cJSON_GetObjectItem(scene, "staticObjectsExperimental"))
+        cJSON_AddFalseToObject(scene, "staticObjectsExperimental");
+    if (!cJSON_GetObjectItem(scene, "dataHubTopic"))
+        cJSON_AddStringToObject(scene, "dataHubTopic",
+            cJSON_IsTrue(cJSON_GetObjectItem(scene, "staticObjectsExperimental"))
+                ? "com.axis.scene.frame.experimental.static.v0"
+                : "com.axis.scene.frame.v1");
+    if (!cJSON_GetObjectItem(scene, "staticObjectMinAge"))
+        cJSON_AddNumberToObject(scene, "staticObjectMinAge", 1.0);
     if (!cJSON_GetObjectItem(scene, "hanging_objects"))
         cJSON_AddNumberToObject(scene, "hanging_objects", 5);
 
@@ -1571,7 +1590,7 @@ void HandleVersionUpdateConfigurations(cJSON* settings) {
     if (!cJSON_GetObjectItem(scene, "maxWidth"))
         cJSON_AddNumberToObject(scene, "maxWidth", 800);
     if (!cJSON_GetObjectItem(scene, "maxHeight"))
-        cJSON_AddNumberToObject(scene, "maxHeight", 10);
+        cJSON_AddNumberToObject(scene, "maxHeight", 800);
     if (!cJSON_GetObjectItem(scene, "aoi")) {
         cJSON* aoi = cJSON_CreateObject();
         cJSON_AddNumberToObject(aoi, "x1", 50);
@@ -1659,7 +1678,9 @@ int main(void) {
 
 	ACAP_EVENTS_Add_Event("anomaly", "DataQ: Anomaly", 1);
     ACAP_HTTP_Node("objectdetections", HTTP_ObjectDetections);
-    main_loop = g_main_loop_new(NULL, FALSE);
+	if (!RealtimeStream_Init())
+	    LOG_WARN("Read-only detection SSE did not start\n");
+	main_loop = g_main_loop_new(NULL, FALSE);
     GSource *signal_source = g_unix_signal_source_new(SIGTERM);
     if (signal_source) {
         g_source_set_callback(signal_source, signal_handler, NULL, NULL);
@@ -1675,8 +1696,12 @@ int main(void) {
 
     LOG("Terminating and cleaning up %s\n", APP_PACKAGE);
     Main_MQTT_Status(MQTT_DISCONNECTING);
+    ObjectDetection_Shutdown();
+    LOG("Object detection cleanup complete\n");
     MQTT_Cleanup();
-    ACAP_Cleanup();
+    LOG("MQTT cleanup complete\n");
+    RealtimeStream_Cleanup();
+    LOG("Realtime SSE cleanup complete\n");
     closelog();
     return 0;
 }
