@@ -374,7 +374,7 @@ static cJSON* build_tracker_json(detection_cache_entry_t *entry, int timer, bool
     cJSON_AddStringToObject(obj, "class", label);
     cJSON_AddNumberToObject(obj, "confidence", entry->confidence);
     cJSON_AddNumberToObject(obj, "age", entry->age);
-    cJSON_AddNumberToObject(obj, "distance", entry->distance/10);
+    cJSON_AddNumberToObject(obj, "distance", floor(entry->distance/10.0 + 0.5));
     cJSON_AddNumberToObject(obj, "directions", entry->directions);
     cJSON_AddNumberToObject(obj, "x", entry->x);
     cJSON_AddNumberToObject(obj, "y", entry->y);
@@ -472,7 +472,7 @@ static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list) {
         cJSON_AddStringToObject(obj, "class", label);
         cJSON_AddNumberToObject(obj, "confidence", entry->confidence);
         cJSON_AddNumberToObject(obj, "age", entry->age);
-        cJSON_AddNumberToObject(obj, "distance", entry->distance/10);
+        cJSON_AddNumberToObject(obj, "distance", floor(entry->distance/10.0 + 0.5));
         cJSON_AddNumberToObject(obj, "x", entry->x);
         cJSON_AddNumberToObject(obj, "y", entry->y);
         cJSON_AddNumberToObject(obj, "w", entry->w);
@@ -897,7 +897,8 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
                 entry->prev_cx = cx;
                 entry->prev_cy = cy;
             }
-            entry->confidence = obj->confidence;
+            if (obj->confidence > entry->confidence)
+                entry->confidence = obj->confidence;
             entry->timestamp = now;
             entry->x = rx;
             entry->y = ry;
@@ -908,7 +909,8 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
             entry->dx = cx - entry->bx;
             entry->dy = cy - entry->by;
             entry->age = round(10.0 * ((now - entry->birthTime) / 1000.0)) / 10.0;
-            if( entry->valid == false && valid == true)
+            bool became_valid = !entry->valid && valid;
+            if (became_valid)
                 entry->valid = true;
             if (entry->attributes) {
                 free(entry->attributes);
@@ -918,6 +920,19 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
             entry->attributes = clone_attributes(obj->attributes, obj->num_attributes, &entry->num_attributes);
             entry->active = obj->active;
 			Adjust_For_VehicleType(entry);
+            if (became_valid && entry->active) {
+                bool should_publish = false;
+                cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
+                if (should_publish && tracker_json) {
+                    tracker_callback_data_t *cb_data = malloc(sizeof(tracker_callback_data_t));
+                    if (cb_data) {
+                        cb_data->payload = cJSON_Duplicate(tracker_json, 1);
+                        cb_data->timer = 0;
+                        pending_tracker_callbacks = g_list_prepend(pending_tracker_callbacks, cb_data);
+                    }
+                    cJSON_Delete(tracker_json);
+                }
+            }
         }
     }
 
@@ -977,25 +992,6 @@ void ObjectDetection_Reset() {
                 entry->active = false;
                 // Insert into validCache for publishing
                 g_hash_table_insert(validCache, key, entry);
-            }
-        }
-
-        // Build trackers for valid objects
-        GHashTableIter validIter;
-        gpointer vkey, vvalue;
-        g_hash_table_iter_init(&validIter, validCache);
-        while (g_hash_table_iter_next(&validIter, &vkey, &vvalue)) {
-            detection_cache_entry_t *entry = (detection_cache_entry_t*)vvalue;
-            bool should_publish = false;
-            cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
-            if (should_publish && tracker_json) {
-                tracker_callback_data_t *cb_data = malloc(sizeof(tracker_callback_data_t));
-                if (cb_data) {
-                    cb_data->payload = cJSON_Duplicate(tracker_json, 1);
-                    cb_data->timer = 0;
-                    pending_tracker_callbacks = g_list_prepend(pending_tracker_callbacks, cb_data);
-                }
-                cJSON_Delete(tracker_json);
             }
         }
 

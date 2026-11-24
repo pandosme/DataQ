@@ -186,3 +186,37 @@ int main(void) {
         fs.rmSync(directory, { recursive: true, force: true });
     }
 });
+
+test('supplies a usable maximum height without changing existing settings', () => {
+    const app = path.resolve(__dirname, '../app');
+    const source = fs.readFileSync(path.join(app, 'main.c'), 'utf8');
+    const start = source.indexOf('void HandleVersionUpdateConfigurations(');
+    const end = source.indexOf('int main(void)', start);
+    assert(start >= 0 && end > start);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dataq-settings-test-'));
+    const harness = `
+#include <assert.h>
+#include "cJSON.h"
+${source.slice(start, end)}
+int main(void) {
+    cJSON *settings = cJSON_Parse("{\\"scene\\":{}}");
+    HandleVersionUpdateConfigurations(settings);
+    cJSON *scene = cJSON_GetObjectItem(settings, "scene");
+    assert(cJSON_GetObjectItem(scene, "maxHeight")->valueint == 800);
+    cJSON_ReplaceItemInObject(scene, "maxHeight", cJSON_CreateNumber(250));
+    HandleVersionUpdateConfigurations(settings);
+    assert(cJSON_GetObjectItem(scene, "maxHeight")->valueint == 250);
+    cJSON_Delete(settings);
+    return 0;
+}
+`;
+    try {
+        const input = path.join(directory, 'test.c');
+        const executable = path.join(directory, 'test');
+        fs.writeFileSync(input, harness);
+        execFileSync('cc', ['-std=c99', '-I', app, input, path.join(app, 'cJSON.c'), '-lm', '-o', executable]);
+        execFileSync(executable);
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+});

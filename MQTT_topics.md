@@ -117,7 +117,7 @@ Every payload published via `MQTT_Publish_JSON` automatically receives three ext
   "cx": 452, "cy": 630,
   "age": 3.2,
   "idle": 0.0,
-  "distance": 12.5,
+  "distance": 13,
   "dx": 45, "dy": -20,
   "bx": 300, "by": 650,
   "active": true,
@@ -142,7 +142,7 @@ Every payload published via `MQTT_Publish_JSON` automatically receives three ext
 | `cx`, `cy` | Integer | Center-of-gravity (bottom-center of box) |
 | `age` | Float | Total seconds in scene |
 | `idle` | Float | Seconds since last significant movement |
-| `distance` | Float | Percent of 2D view traversed |
+| `distance` | Integer | Percent of 2D view traversed, rounded to the nearest whole percent |
 | `dx`, `dy` | Integer | Net displacement from birth position (right/down = positive) |
 | `bx`, `by` | Integer | Birth position in [0,1000] |
 | `active` | Boolean | False on final delete message |
@@ -167,7 +167,7 @@ Every payload published via `MQTT_Publish_JSON` automatically receives three ext
   "class": "Car",
   "confidence": 91,
   "age": 8.4,
-  "distance": 34.7,
+  "distance": 35,
   "dx": 312, "dy": 18,
   "bx": 120, "by": 720,
   "timestamp": 1772276395000,
@@ -194,7 +194,7 @@ Every payload published via `MQTT_Publish_JSON` automatically receives three ext
 | `class` | String | Detected class label |
 | `confidence` | Integer | Max confidence during tracking |
 | `age` | Float | Total seconds in scene |
-| `distance` | Float | Percent of 2D view traversed (can exceed 100) |
+| `distance` | Integer | Percent of 2D view traversed, rounded to the nearest whole percent (can exceed 100) |
 | `dx`, `dy` | Integer | Net x/y displacement (right/down = positive) |
 | `bx`, `by` | Integer | Birth position in [0,1000] |
 | `timestamp` | Float | Epoch milliseconds at birth |
@@ -302,7 +302,7 @@ Additional fields are event-specific and come from the Axis event system.
   "id": "abc123",
   "active": true,
   "confidence": 87,
-  "distance": 12.5,
+  "distance": 13,
   "serial": "B8A44F7ADD87",
   "name": "Front entrance",
   "location": "Sweden"

@@ -74,6 +74,7 @@ Event-based triggers for actions, offering streamlined MQTT message publishing c
 - High data throughput
 
 The Detections page controls detection publishing, detection settings, label filtering, and scene filters. Disabling **Publish Detections** stops the detections MQTT stream and hides the live video/AOI/exclusion-zone editor, while **Detection Settings** and **Label Filter** remain available for configuration.
+The live overlay subscribes to the detections topic over MQTT WebSocket (WSS when the page uses HTTPS). Enable detection publishing and configure a broker with WebSocket support in MQTT Settings. Inactive detections are not drawn.
 
 **Detection Scene Filters**
 - **Area of Interest** — one polygon where detections are accepted. Leave it empty to use the full frame; use **Clear** to remove the current AOI.
@@ -154,6 +155,16 @@ unavailable, DataQ logs the failure rather than inventing supported labels.
 
 Run the initialization regression test with
 `node --test scripts/test_detection_labels.js` (Node.js 18+ and a C compiler).
+Run the WebSocket overlay tests with `node --test scripts/test_overlay.js`.
+For the detection-processing tests, install the GLib and FastCGI development
+headers and run:
+
+```sh
+cc -std=gnu11 -ffunction-sections -fdata-sections $(pkg-config --cflags glib-2.0) \
+  scripts/test_detection_processing.c app/cJSON.c -Wl,--gc-sections \
+  $(pkg-config --libs glib-2.0) -lm -o /tmp/dataq-detection-test
+/tmp/dataq-detection-test
+```
 
 ### Coordinate System
 - Relative coordinates [0...1000][0...1000] (Aspect ratio independent)
@@ -326,6 +337,12 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 ***
 
 ## History
+
+### 3.4.0
+
+- Retains the VOD camera detection source and the 3.3.1 package identity; Device Data Hub is not used.
+- Ports the 4.0.0 inactive-overlay filter, label-filter preservation, tracker lifecycle fixes, and missing maximum-height default.
+- Detection and tracker confidence now retain the highest observed score; their distance is rounded to a whole percent.
 
 ### 3.3.1 Oct 18, 2026
 

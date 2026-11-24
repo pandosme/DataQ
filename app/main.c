@@ -1571,7 +1571,7 @@ void HandleVersionUpdateConfigurations(cJSON* settings) {
     if (!cJSON_GetObjectItem(scene, "maxWidth"))
         cJSON_AddNumberToObject(scene, "maxWidth", 800);
     if (!cJSON_GetObjectItem(scene, "maxHeight"))
-        cJSON_AddNumberToObject(scene, "maxHeight", 10);
+        cJSON_AddNumberToObject(scene, "maxHeight", 800);
     if (!cJSON_GetObjectItem(scene, "aoi")) {
         cJSON* aoi = cJSON_CreateObject();
         cJSON_AddNumberToObject(aoi, "x1", 50);
