@@ -71,3 +71,42 @@ test('label changes preserve excluded labels not present in the VOD inventory', 
     assert.deepEqual(JSON.parse(request.data).scene.ignoreClass, ['Trailer', 'Human']);
     assert.equal(typeof request.error, 'function');
 });
+
+test('detection settings save confidence, idle time, COG and rotation', () => {
+    let save, request;
+    const values = {
+        '#scene-confidence': '85', '#scene-maxIdle': '30',
+        '#scene-cog': '2', '#scene-rotation': '90'
+    };
+    const $ = selector => ({
+        click(callback) { save = callback; },
+        val() { return values[selector]; }
+    });
+    $.ajax = options => { request = options; };
+    const context = { $, app: { settings: { scene: { ignoreClass: ['Car'] } } }, showToast() {} };
+    vm.createContext(context);
+    vm.runInContext(section("$('#btn-save').click(", '/* ── Labels'), context);
+    save();
+    assert.deepEqual(JSON.parse(request.data).scene, {
+        ignoreClass: ['Car'], confidence: 85, rotation: 90, cog: 2, maxIdle: 30
+    });
+});
+
+test('video scales to its column and preserves the rotated aspect ratio', () => {
+    let style;
+    const context = {
+        $: selector => ({
+            css(value) { style = value; },
+            append() {}
+        }),
+        location: { protocol: 'https:' },
+        window: { location: { hostname: 'camera' }, addEventListener() {} },
+        polyEditor: null
+    };
+    vm.createContext(context);
+    vm.runInContext(section('function PlayVideo(', '/* ── Utilities'), context);
+    context.PlayVideo('16:9', 90);
+    assert.equal(style.width, '100%');
+    assert.equal(style.maxWidth, '450px');
+    assert.equal(style.aspectRatio, '450 / 800');
+});

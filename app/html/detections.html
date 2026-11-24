@@ -161,7 +161,10 @@
 
                                 <div class="card">
                                     <div class="card-header"><h5 class="card-title mb-0">Label Filter</h5></div>
-                                    <div id="labelSelector" class="card-body"></div>
+                                    <div class="card-body">
+                                        <p class="text-muted small">DataQ shows all supported filter labels. Actual detections depend on the camera and firmware.</p>
+                                        <div id="labelSelector"></div>
+                                    </div>
                                 </div>
 
                             </div><!-- /right col -->
@@ -561,7 +564,7 @@ function PlayVideo(aspect, rotation) {
         default:      w = 800; h = 450; vw = 1280; vh = 720; break;
     }
     if (rotation === 90 || rotation === 270) { var t = w; w = h; h = t; }
-    $('#video-view').css({ width: w + 'px', height: h + 'px' });
+    $('#video-view').css({ width: '100%', maxWidth: w + 'px', aspectRatio: w + ' / ' + h });
     var sec = (location.protocol === 'https:') ? ' secure=true' : '';
     $('#video').append('<media-stream-player hostname="' + window.location.hostname + '"' + sec
         + ' format="RTP_H264" compression="40" audio="0" resolution="' + vw + 'x' + vh

@@ -145,13 +145,12 @@ MQTT Heartbeat published every 15 minutes
 
 ### Detection label inventory
 
-The Label Filter lists the primary classes and vehicle subclasses advertised by
-VOD detector information, not just classes currently observed in the image.
-DataQ reads this inventory independently of starting the detection subscription,
-so a subscription failure does not hide an otherwise available label list.
-An unavailable detection stream is still reported as an error; displaying labels
-does not mean detections are working. If detector information itself is
-unavailable, DataQ logs the failure rather than inventing supported labels.
+The Label Filter always lists DataQ's predefined labels: Human, Head, Car,
+Truck, Bus, Bike, Vehicle, Other, LicensePlate, Animal, Hat, Helmet, Bag,
+Trailer, and Unknown. The same list is used in the status API and MQTT connect
+metadata, even when the VOD subscription is unavailable. These are filter
+choices, not a camera capability list; actual detections depend on the camera
+and firmware.
 
 Run the initialization regression test with
 `node --test scripts/test_detection_labels.js` (Node.js 18+ and a C compiler).
@@ -343,6 +342,7 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 - Retains the VOD camera detection source and the 3.3.1 package identity; Device Data Hub is not used.
 - Ports the 4.0.0 inactive-overlay filter, label-filter preservation, tracker lifecycle fixes, and missing maximum-height default.
 - Detection and tracker confidence now retain the highest observed score; their distance is rounded to a whole percent.
+- Detection settings remain visible beside a responsive video view, and the label filter uses a fixed list independent of VOD metadata.
 
 ### 3.3.1 Oct 18, 2026
 

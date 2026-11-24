@@ -1103,27 +1103,18 @@ int ObjectDetection_Init(ObjectDetection_Callback detections, TrackerDetection_C
 	if( tracker_confidence && tracker_confidence->type==cJSON_False)
 		allow_predictions = 1;
 
-    cJSON* list = VOD_Label_List();
-    cJSON* labels = cJSON_CreateArray();
-    if (list) {
-        LOG_TRACE("%s: VOD label list has %d entries\n", __func__, cJSON_GetArraySize(list));
-        cJSON* item = list->child;
-        while(item) {
-            cJSON* idItem = cJSON_GetObjectItem(item, "id");
-            const char* raw = idItem ? idItem->valuestring : NULL;
-            const char* label = NiceName(raw);
-            LOG("%s: VOD label id='%s' -> NiceName='%s'\n", __func__, raw ? raw : "(null)", label ? label : "(null)");
-            if( label && label[0] )
-                cJSON_AddItemToArray(labels, cJSON_CreateString(label));
-            item = item->next;
-        }
-        cJSON_Delete(list);
+    static const char *const known_labels[] = {
+        "Human", "Head", "Car", "Truck", "Bus", "Bike", "Vehicle", "Other",
+        "LicensePlate", "Animal", "Hat", "Helmet", "Bag", "Trailer", "Unknown"
+    };
+    cJSON* labels = cJSON_CreateStringArray(known_labels,
+        sizeof(known_labels) / sizeof(known_labels[0]));
+    if (labels) {
+        ACAP_STATUS_SetObject("detections", "labels", labels);
+        cJSON_Delete(labels);
     } else {
-        LOG_WARN("%s: VOD_Label_List() returned NULL\n", __func__);
+        LOG_WARN("%s: Failed to create the detection label list\n", __func__);
     }
-    LOG_TRACE("%s: Storing %d labels in status\n", __func__, cJSON_GetArraySize(labels));
-    ACAP_STATUS_SetObject("detections", "labels", labels);
-    cJSON_Delete(labels);
 
     if (VOD_Init(0, VOD_Data, NULL, allow_predictions) != 0) {
         LOG_WARN("%s: Object detection service failed\n", __func__);
