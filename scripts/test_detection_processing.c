@@ -21,6 +21,16 @@ static void capture_tracker(cJSON *payload, int timer) {
     last_tracker = payload;
 }
 
+static void check_epoch_milliseconds(cJSON *object, const char *field) {
+    cJSON *item = cJSON_GetObjectItem(object, field);
+    assert(cJSON_IsNumber(item));
+    assert(item->valuedouble >= 1000000000000.0);
+    assert(item->valuedouble == floor(item->valuedouble));
+    char *serialized = cJSON_PrintUnformatted(item);
+    assert(serialized && !strchr(serialized, '.') && !strchr(serialized, 'e'));
+    free(serialized);
+}
+
 static void check_filter_transition(vod_object_t *object, void (*filter)(vod_object_t *)) {
     int before = tracker_count;
     VOD_Data(object, 1, NULL);
@@ -63,6 +73,9 @@ int main(void) {
     assert(tracker_count == 1);
     assert(cJSON_IsTrue(cJSON_GetObjectItem(last_tracker, "active")));
     assert(cJSON_GetObjectItem(last_tracker, "confidence")->valueint == 80);
+    check_epoch_milliseconds(last_tracker, "timestamp");
+    check_epoch_milliseconds(last_tracker, "birth");
+    check_epoch_milliseconds(cJSON_GetArrayItem(last_detections, 0), "timestamp");
 
     detection_cache_entry_t *entry = g_hash_table_lookup(detectionCache, "1");
     assert(entry);
