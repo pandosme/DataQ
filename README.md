@@ -1,5 +1,15 @@
 # DataQ
 
+### Preparing to upgrade to 4.0.0
+
+Install 3.5.0 over the existing `DataQ` application. On **Advanced**, download
+the settings file `DataQ_Settings_[SERIAL].json`. Separately save MQTT passwords,
+certificates and private keys, which are not included in the backup. Remove
+`DataQ` 3.5.0, install the lowercase `dataq` 4.0.0 package, and use **Advanced
+> Upload settings** to restore the file. Re-enter secrets and restart DataQ.
+The package rename is not an in-place upgrade; update integrations using the
+old `/local/DataQ/` application URL.
+
 DataQ is an MQTT client for Axis cameras that enables custom data-driven solutions when standard camera data and formats are insufficient. It processes, filters, and transforms camera analytics before MQTT publishing to optimize resource usage.
 DataQ makes integration and solution development easier by publishing purpose-built data structures for each use case, reducing bandwidth and adding pre-calculated properties such as age, distance, direction, speed, and idle time.
 
@@ -326,6 +336,12 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 ***
 
 ## History
+
+### 3.5.0
+
+- Adds Advanced settings download and upload for migration to 4.0.0.
+- Preserves non-secret application and MQTT settings; passwords, certificates
+  and private keys must be restored separately.
 
 ### 3.3.1 Oct 18, 2026
 

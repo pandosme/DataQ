@@ -822,8 +822,12 @@ MQTT_HTTP_callback(const ACAP_HTTP_Response response, const ACAP_HTTP_Request re
             item = item->next;
         }
 
-        ACAP_FILE_Write("localdata/mqtt.json", MQTTSettings);
-        ACAP_HTTP_Respond_Text(response, "Payload updated");
+        if (!ACAP_FILE_Write("localdata/mqtt.json", MQTTSettings)) {
+            LOG_WARN("%s: Failed to save MQTT payload settings\n", __func__);
+            ACAP_HTTP_Respond_Error(response, 500, "Failed to save MQTT payload settings");
+        } else {
+            ACAP_HTTP_Respond_Text(response, "Payload updated");
+        }
         cJSON_Delete(new_settings);
         pthread_mutex_unlock(&config_mutex);
         return;
