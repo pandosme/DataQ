@@ -84,6 +84,24 @@ DataQ_Radar builds are distributed separately.
 
 It is a good idea to regularly download the latest version as new features and bug fixes are published.<br>
 
+### Deploy to multiple devices
+
+Run the local `./deploy.py` to upload packages in parallel to the devices
+listed in `devices.env` beside the script. It requires Python 3 and curl. The CSV
+header is `Address,Type,Architecture,User,Password`; the legacy spellings
+`Adress` and `Arhcitecture` are also accepted. Use `Camera` or `Radar` and
+`aarch64` or `armv7hf`. Addresses may include `http://` or `https://`; HTTP is
+used when no scheme is specified.
+
+Place exactly one matching EAP per device type and architecture beside the
+script. The script validates the entire list before uploading and exits with an
+error if any upload fails. For a single camera, the local `./install.sh` reads
+`url`, `user` and `password` from `device.env`, detects the camera architecture
+and installs the matching camera EAP. Axis installs an uploaded package but
+starts it automatically only if the existing application was already running.
+The scripts and credential files are local and excluded from Git; keep the
+credential files private.
+
 ***
 
 If you find this ACAP valuable, please consider [buying me a coffee](https://buymeacoffee.com/fredjuhlinl).  

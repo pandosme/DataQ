@@ -1,10 +1,11 @@
 *.eap
-install.py
-deploy.py
-device_control.md
-devices.txt
-app/device.env
-device.env
+deploy.sh
 devices.env
+device.env
 install.sh
+deploy.sh
+deploy.py
+*.mp4
+/scripts
+
 
