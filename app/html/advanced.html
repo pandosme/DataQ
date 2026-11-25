@@ -42,9 +42,6 @@
                     <div class="card-body">
                         <p>Download application and MQTT settings before uninstalling. Passwords, certificates and private keys are not included; restore them separately.</p>
                         <button type="button" class="btn btn-outline-primary" id="download-settings">Download settings</button>
-                        <label for="upload-settings" class="btn btn-outline-secondary mb-0">Upload settings</label>
-                        <input type="file" id="upload-settings" accept=".json,application/json" hidden>
-                        <p class="text-muted small mt-2 mb-0">Uploading replaces settings and may reconnect MQTT. Restart DataQ afterward.</p>
                     </div>
                 </div>
                 <div class="col-12">
@@ -286,17 +283,6 @@ $(document).ready(function() {
             showToast('Settings backup downloaded', 'info');
         } catch (error) {
             showToast('Backup failed: ' + error.message, 'danger');
-        }
-    });
-    $('#upload-settings').on('change', async function() {
-        const file = this.files[0];
-        this.value = '';
-        if (!file || !confirm('Replace current settings from this backup? MQTT may reconnect.')) return;
-        try {
-            await uploadSettingsBackup(file);
-            showToast('Settings restored. Restart DataQ to apply all changes.', 'warning');
-        } catch (error) {
-            showToast('Restore failed: ' + error.message, 'danger');
         }
     });
     $.ajax({

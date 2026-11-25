@@ -2,11 +2,20 @@
 
 ### Preparing to upgrade to 4.0.0
 
-Install 3.5.0 over the existing `DataQ` application. On **Advanced**, download
-the settings file `DataQ_Settings_[SERIAL].json`. Separately save MQTT passwords,
-certificates and private keys, which are not included in the backup. Remove
-`DataQ` 3.5.0, install the lowercase `dataq` 4.0.0 package, and use **Advanced
-> Upload settings** to restore the file. Re-enter secrets and restart DataQ.
+Download the precompiled 3.5.0 and 4.0.0 packages from the
+[DataQ ZIP](https://www.dropbox.com/scl/fi/03gzooytc2cakmrl7kh5r/DataQ.zip?rlkey=3zx1mhin5obw6aaqz0sv5a142&dl=1),
+then:
+
+1. Install DataQ 3.5.0 over the existing `DataQ` application.
+2. Under **Advanced**, click **Download settings** and save
+   `DataQ_Settings_[SERIAL].json`.
+3. Uninstall DataQ 3.5.0.
+4. Install DataQ 4.0.0 (`dataq`).
+5. Under **Advanced**, click **Upload settings** and select the saved file.
+   Restart DataQ afterward to apply all settings.
+6. Under **MQTT**, enter the broker password; it is not included in the backup.
+   Certificates and private keys are also excluded and must be restored separately.
+
 The package rename is not an in-place upgrade; update integrations using the
 old `/local/DataQ/` application URL.
 
@@ -339,7 +348,7 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 
 ### 3.5.0
 
-- Adds Advanced settings download and upload for migration to 4.0.0.
+- Adds Advanced settings download for migration to 4.0.0.
 - Preserves non-secret application and MQTT settings; passwords, certificates
   and private keys must be restored separately.
 

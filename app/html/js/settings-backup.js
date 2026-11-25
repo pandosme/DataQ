@@ -7,21 +7,6 @@ function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function validateJson(value, depth) {
-    if (depth > 32) throw new Error('Settings nesting is too deep');
-    if (typeof value === 'number' && !Number.isFinite(value))
-        throw new Error('Invalid number in settings');
-    if (Array.isArray(value)) {
-        for (const item of value) validateJson(item, depth + 1);
-    } else if (isRecord(value)) {
-        for (const key of Object.keys(value)) {
-            if (key === '__proto__' || key === 'constructor' || key === 'prototype')
-                throw new Error('Invalid key in settings');
-            validateJson(value[key], depth + 1);
-        }
-    }
-}
-
 function backupMqtt(mqtt) {
     if (!isRecord(mqtt)) throw new Error('Invalid MQTT settings');
     const result = {};
@@ -43,26 +28,6 @@ function backupMqtt(mqtt) {
         }
     }
     return result;
-}
-
-function mergeSettings(current, saved, location) {
-    if (Array.isArray(current)) {
-        if (!Array.isArray(saved)) throw new Error('Invalid settings at ' + location);
-        return saved;
-    }
-    if (isRecord(current)) {
-        if (!isRecord(saved)) throw new Error('Invalid settings at ' + location);
-        const result = Object.assign({}, current);
-        for (const key of Object.keys(saved)) {
-            if (!Object.prototype.hasOwnProperty.call(current, key))
-                throw new Error('Unsupported setting: ' + location + '.' + key);
-            result[key] = mergeSettings(current[key], saved[key], location + '.' + key);
-        }
-        return result;
-    }
-    if (typeof current !== typeof saved || (current === null) !== (saved === null))
-        throw new Error('Invalid settings at ' + location);
-    return saved;
 }
 
 async function backupRequest(url, options) {
@@ -98,43 +63,4 @@ async function downloadSettingsBackup() {
     link.download = 'DataQ_Settings_' + serial + '.json';
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
-async function uploadSettingsBackup(file) {
-    if (!file || file.size > 2 * 1024 * 1024) throw new Error('Choose a backup smaller than 2 MB');
-    const backup = JSON.parse(await file.text());
-    if (!isRecord(backup) || backup.format !== 'dataq-settings' || backup.version !== 1 ||
-        !isRecord(backup.settings) || !isRecord(backup.mqtt))
-        throw new Error('Invalid or unsupported DataQ backup');
-    validateJson(backup, 0);
-
-    const currentResponse = await backupRequest('settings');
-    const current = await currentResponse.json();
-    if (!isRecord(current)) throw new Error('Invalid current application settings');
-    const savedSettings = Object.assign({}, backup.settings);
-    if (backup.legacySettings !== undefined) {
-        if (!isRecord(backup.legacySettings)) throw new Error('Invalid legacy settings');
-        for (const key of Object.keys(backup.legacySettings)) {
-            if (!LEGACY_SETTINGS_KEYS.includes(key)) throw new Error('Unsupported legacy setting: ' + key);
-            if (Object.prototype.hasOwnProperty.call(current, key))
-                savedSettings[key] = backup.legacySettings[key];
-        }
-    }
-    const settings = mergeSettings(current, savedSettings, 'settings');
-    const mqtt = backupMqtt(backup.mqtt);
-    const payload = mqtt.payload;
-    delete mqtt.payload;
-    const post = data => ({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
-    });
-
-    await backupRequest('settings', post(settings));
-    try {
-        if (payload) await backupRequest('mqtt', post({ payload }));
-        if (Object.keys(mqtt).length) await backupRequest('mqtt', post(mqtt));
-    } catch (error) {
-        throw new Error('Application settings were restored, but MQTT restore failed: ' + error.message);
-    }
 }
