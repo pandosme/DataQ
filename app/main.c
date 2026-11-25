@@ -1048,11 +1048,35 @@ static void Occupancy_Load_Areas(void) {
  */
 static void publish_occupancy(const char* area_name, cJSON* counter, double now) {
     char topic[256];
+    cJSON* settings = ACAP_Get_Config("settings");
+    cJSON* occ = settings ? cJSON_GetObjectItem(settings, "occupancy") : NULL;
+    if (!occ) {
+        LOG_WARN("Cannot publish occupancy without occupancy settings\n");
+        return;
+    }
+    int moving = cJSON_IsTrue(cJSON_GetObjectItem(occ, "moving"));
+    int stationary = cJSON_IsTrue(cJSON_GetObjectItem(occ, "stationary"));
     cJSON* payload = cJSON_CreateObject();
-    if (area_name)
-        cJSON_AddStringToObject(payload, "area", area_name);
-    cJSON_AddItemToObject(payload, "occupancy", cJSON_Duplicate(counter, 1));
-    cJSON_AddNumberToObject(payload, "timestamp", now);
+    cJSON* counter_copy = cJSON_Duplicate(counter, 1);
+    if (!payload || !counter_copy ||
+        !cJSON_AddItemToObject(payload, "occupancy", counter_copy)) {
+        LOG_WARN("Cannot allocate occupancy payload\n");
+        cJSON_Delete(counter_copy);
+        cJSON_Delete(payload);
+        return;
+    }
+    if ((area_name && !cJSON_AddStringToObject(payload, "area", area_name)) ||
+        !cJSON_AddNumberToObject(payload, "timestamp", now) ||
+        !(g_occ_periodic ? cJSON_AddNumberToObject(payload, "periodic", g_occ_interval_sec / 60)
+                         : cJSON_AddNullToObject(payload, "periodic")) ||
+        !((moving || stationary)
+          ? cJSON_AddStringToObject(payload, "count",
+                                    moving && stationary ? "All" : moving ? "Moving" : "Stationary")
+          : cJSON_AddNullToObject(payload, "count"))) {
+        LOG_WARN("Cannot allocate occupancy payload\n");
+        cJSON_Delete(payload);
+        return;
+    }
     OccupancyHistory_Record(payload);
     if (area_name)
         snprintf(topic, sizeof(topic), "occupancy/%s/%s",

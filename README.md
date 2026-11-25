@@ -150,6 +150,11 @@ again, it starts a new track.
   them as active. Occupancy age is independent of the detection age reset after
   Max Idle.
 
+  Each occupancy report includes `periodic`: `null` for on-change reporting or
+  the interval in minutes for periodic reporting. `count` is `"All"`,
+  `"Moving"`, or `"Stationary"` according to the selected motion types; it is
+  `null` when neither is selected. These fields are also retained in history.
+
   The Occupancy page separates reported data from area configuration:
   - The latest reported counts and their timestamp appear at the top, with an
     area selector that also supports the whole-scene fallback.
@@ -255,7 +260,7 @@ cc -std=gnu11 -ffunction-sections -fdata-sections $(pkg-config --cflags glib-2.0
 | **x, y, w, h** | `int` (pixels) | Bounding box rectangle: top‑left `(x,y)` position and box size `(w,h)`. Used to draw boxes in UIs or compute relative object size. |
 | **cx, cy** | `int` (pixels, normalized 0–1000 optional) | Object’s positional anchor point (center or bottom‑center). Used for tracking paths, heat maps, and trajectory analyses. |
 | **dx, dy** | `int` (pixels or normalized units) | Net displacement `(current − initial)` in X and Y directions. Indicates travel direction: `dx > 0 = right`, `dy > 0 = down`. Useful for direction/flow detection. |
-| **birth**  | `int` (epoch seconds/milliseconds) | Timestamp when the object first appeared. Used for age/duration calculations. |
+| **birth**  | `int` (Unix epoch milliseconds) | Timestamp when the object first appeared. Used for age/duration calculations. |
 | **bx, by** | `int` (pixels) | Position coordinates where the object first entered the scene. Can be used for entry‑point analysis. |
 | **age**    | `float` (seconds) | Time since first detection. Key metric for dwell time, stay duration, and filtering short vs long presence. |
 | **idle**   | `float` (seconds) | How long the object has been stationary (resets on movement). Supports use cases like idle vehicle/person detection, abandoned luggage, or loitering alerts. |
@@ -263,7 +268,7 @@ cc -std=gnu11 -ffunction-sections -fdata-sections $(pkg-config --cflags glib-2.0
 | **speed**  | `float`| The speed is distance/age and represents %movement of the view / seconds |
 | **maxSpeed**  | `float`| The highest speed detected of the object |
 | **confidence** | `int` (0–100) | Detection confidence score. Use thresholding to discard low-confidence objects and minimize false positives. |
-| **timestamp**  | `int` (epoch seconds/milliseconds) | Last frame time where the object was seen. Useful for synchronization and gap detection. |
+| **timestamp**  | `int` (Unix epoch milliseconds) | Last frame time where the object was seen, or report time for occupancy and images. Useful for synchronization and gap detection. |
 | **color, color2** | `string` (label) | Primary and secondary detected color labels (e.g., `"red"`, `"blue"`). Helps with descriptive analytics (red car, blue shirt). May be `null` if unavailable. |
 | **anomaly**   | `string` (Reason) | Only included if the anomaly service detected anomaly in Tracker or paths |
 | **path**   | `array` of objects | Sequence of position and dwell samples. Each entry contains `{x, y, d, lat?, lon?}`. Use to reconstruct trajectories, heatmaps, or identify where objects dwell most. |
@@ -423,9 +428,14 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 - Adds in-memory occupancy report history for up to 24 hours and 8,192 reports,
   independent of MQTT publishing and browser connections; history clears on
   application restart.
+- Adds `periodic` and `count` to occupancy reports and history: the interval
+  in minutes or `null` for on-change, and `"All"`, `"Moving"`, `"Stationary"`
+  or `null` when neither motion type is selected.
+- Publishes DataQ-generated timestamps as whole Unix epoch milliseconds.
 - Stops the build script on errors instead of continuing to package extraction.
 - Filters completed paths after stitching: requires at least 3 sampled positions
   and net displacement of at least 150 coordinate units (15% of the view).
+  Published path distance is rounded to an integer, including stitched paths.
 
 ### 3.3.1 Oct 18, 2026
 

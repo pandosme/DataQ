@@ -19,6 +19,7 @@ test('occupancy respects motion in on-change and periodic modes', () => {
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
 typedef int gboolean;
@@ -29,7 +30,7 @@ typedef void *gpointer;
 #define MAX_AREAS 8
 #define MAX_POLY_VERTICES 32
 ${section('typedef struct {\n    int    id;', 'static void Main_Publish_JSON')}
-static cJSON *settings, *published, *status_counter, *recorded;
+static cJSON *settings, *published, *published_payload, *status_counter, *recorded;
 static double now;
 static int publishOccupancy = 1, publish_count;
 static cJSON *ACAP_Get_Config(const char *name) { (void)name; return settings; }
@@ -46,6 +47,8 @@ static void Main_Publish_JSON(const char *topic, cJSON *payload, int qos, int re
     (void)topic; (void)qos; (void)retained; (void)enabled;
     cJSON_Delete(published);
     published = cJSON_Duplicate(cJSON_GetObjectItem(payload, "occupancy"), 1);
+    cJSON_Delete(published_payload);
+    published_payload = cJSON_Duplicate(payload, 1);
     publish_count++;
 }
 static void OccupancyHistory_Record(const cJSON *payload) {
@@ -59,6 +62,38 @@ ${section('static void publish_occupancy(const char* area_name, cJSON* counter, 
 static double car_count(cJSON *counter) {
     cJSON *car = cJSON_GetObjectItem(counter, "Car");
     return car ? car->valuedouble : 0;
+}
+static void check_report(int moving, int stationary, const char *expected_count,
+                         int periodic_minutes, const char *area) {
+    cJSON *occ = cJSON_GetObjectItem(settings, "occupancy");
+    cJSON_ReplaceItemInObject(occ, "moving", cJSON_CreateBool(moving));
+    cJSON_ReplaceItemInObject(occ, "stationary", cJSON_CreateBool(stationary));
+    g_occ_periodic = periodic_minutes > 0;
+    g_occ_interval_sec = periodic_minutes * 60;
+    cJSON *counter = cJSON_Parse("{\\"Car\\":2}");
+    publish_occupancy(area, counter, 1700000000123.0);
+    cJSON_Delete(counter);
+    char *message = cJSON_PrintUnformatted(published_payload);
+    char *history = cJSON_PrintUnformatted(recorded);
+    assert(message && history && strcmp(message, history) == 0);
+    assert(strstr(message, "\\"timestamp\\":1700000000123"));
+    cJSON *actual_count = cJSON_GetObjectItem(published_payload, "count");
+    if (expected_count)
+        assert(cJSON_IsString(actual_count) && strcmp(actual_count->valuestring, expected_count) == 0);
+    else
+        assert(cJSON_IsNull(actual_count));
+    cJSON *periodic = cJSON_GetObjectItem(published_payload, "periodic");
+    if (periodic_minutes)
+        assert(cJSON_IsNumber(periodic) && periodic->valuedouble == periodic_minutes);
+    else
+        assert(cJSON_IsNull(periodic));
+    cJSON *actual_area = cJSON_GetObjectItem(published_payload, "area");
+    if (area)
+        assert(cJSON_IsString(actual_area) && strcmp(actual_area->valuestring, area) == 0);
+    else
+        assert(!actual_area);
+    free(message);
+    free(history);
 }
 int main(void) {
     settings = cJSON_Parse("{\\"occupancy\\":{\\"stationary\\":true,\\"moving\\":false,"
@@ -79,6 +114,8 @@ int main(void) {
     ProcessOccupancy(stationary);
     assert(publish_count == 1 && car_count(published) == 1);
     assert(car_count(cJSON_GetObjectItem(recorded, "occupancy")) == 1);
+    assert(cJSON_IsNull(cJSON_GetObjectItem(recorded, "periodic")));
+    assert(strcmp(cJSON_GetObjectItem(recorded, "count")->valuestring, "Stationary") == 0);
     now = 101;
     ProcessOccupancy(moving);
     assert(publish_count == 1);
@@ -106,6 +143,8 @@ int main(void) {
     assert(publish_count == before + 1);
     assert(fabs(car_count(published) - 0.7) < 0.001);
     assert(fabs(car_count(cJSON_GetObjectItem(recorded, "occupancy")) - 0.7) < 0.001);
+    assert(cJSON_GetObjectItem(recorded, "periodic")->valueint == 5);
+    assert(strcmp(cJSON_GetObjectItem(recorded, "count")->valuestring, "Stationary") == 0);
     cJSON *mixed = cJSON_Parse("["
         "{\\"id\\":\\"inside\\",\\"class\\":\\"Car\\",\\"age\\":130,\\"idle\\":120,\\"moving\\":false,\\"cx\\":500,\\"cy\\":500},"
         "{\\"id\\":\\"outside\\",\\"class\\":\\"Car\\",\\"age\\":130,\\"idle\\":120,\\"moving\\":false,\\"cx\\":900,\\"cy\\":900},"
@@ -128,12 +167,17 @@ int main(void) {
     ProcessOccupancy(mixed);
     assert(car_count(status_counter) == 1);
     cJSON_Delete(mixed);
+    check_report(1, 1, "All", 0, NULL);
+    check_report(1, 0, "Moving", 1, "Area 1");
+    check_report(0, 1, "Stationary", 7, NULL);
+    check_report(0, 0, NULL, 0, "Area 1");
     cJSON_Delete(g_areas[1].acc_sum);
     cJSON_Delete(g_areas[1].seen_labels);
     cJSON_Delete(g_areas[0].acc_sum);
     cJSON_Delete(g_areas[0].seen_labels);
     cJSON_Delete(status_counter);
     cJSON_Delete(published);
+    cJSON_Delete(published_payload);
     cJSON_Delete(recorded);
     cJSON_Delete(stationary);
     cJSON_Delete(moving);
@@ -147,6 +191,54 @@ int main(void) {
         const executable = path.join(directory, 'occupancy');
         fs.writeFileSync(input, harness);
         execFileSync('cc', ['-std=gnu11', '-I', app, input, path.join(app, 'cJSON.c'), '-lm', '-o', executable]);
+        execFileSync(executable);
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+test('device timestamps truncate microseconds to integer epoch milliseconds', () => {
+    const app = path.resolve(__dirname, '../app');
+    const source = fs.readFileSync(path.join(app, 'ACAP.c'), 'utf8');
+    const first = source.indexOf('double ACAP_DEVICE_Timestamp(void) {');
+    const last = source.indexOf('\n}', first);
+    assert(first >= 0 && last > first);
+    const harness = `
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include "cJSON.h"
+static long microseconds;
+static int fake_gettimeofday(struct timeval *tv, void *tz) {
+    (void)tz;
+    tv->tv_sec = 1700000000;
+    tv->tv_usec = microseconds;
+    return 0;
+}
+#define gettimeofday fake_gettimeofday
+${source.slice(first, last + 2)}
+int main(void) {
+    microseconds = 123999;
+    cJSON *timestamp = cJSON_CreateNumber(ACAP_DEVICE_Timestamp());
+    char *serialized = cJSON_PrintUnformatted(timestamp);
+    assert(serialized && strcmp(serialized, "1700000000123") == 0);
+    free(serialized);
+    cJSON_Delete(timestamp);
+    microseconds = 999999;
+    assert(ACAP_DEVICE_Timestamp() == 1700000000999.0);
+    microseconds = 0;
+    assert(ACAP_DEVICE_Timestamp() == 1700000000000.0);
+    return 0;
+}
+`;
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dataq-timestamp-test-'));
+    try {
+        const input = path.join(directory, 'timestamp.c');
+        const executable = path.join(directory, 'timestamp');
+        fs.writeFileSync(input, harness);
+        execFileSync('cc', ['-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I', app,
+            input, path.join(app, 'cJSON.c'), '-lm', '-o', executable]);
         execFileSync(executable);
     } finally {
         fs.rmSync(directory, { recursive: true, force: true });

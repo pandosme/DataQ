@@ -587,7 +587,7 @@ int ACAP_DEVICE_Seconds_Since_Midnight(void);
 
 /**
  * @brief Get current timestamp in milliseconds since epoch.
- * @return Milliseconds since Unix epoch
+ * @return Whole milliseconds since Unix epoch
  */
 double ACAP_DEVICE_Timestamp(void);
 

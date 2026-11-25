@@ -7,9 +7,10 @@
 #include <errno.h>
 #include <time.h>
 
+/* FastCGI redefines printf, which breaks CivetWeb's format attributes. */
+#include "civetweb.h"
 #include "ACAP.h"
 #include "RealtimeStream.h"
-#include "civetweb.h"
 
 #define REALTIME_PORT "127.0.0.1:39081"
 #define REALTIME_MAX_CLIENTS 16
