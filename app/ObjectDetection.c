@@ -77,7 +77,7 @@ static const NameMapEntry name_map[] = {
 #define NAME_MAP_SIZE (sizeof(name_map) / sizeof(name_map[0]))
 
 typedef struct {
-    char id[64];
+    char id[32];
     char class_name[64];
     int confidence;
     int x, y, w, h;
@@ -87,6 +87,7 @@ typedef struct {
     double timestamp; // ms epoch
     double previousTimestamp; // ms epoch
     double birthTime; // ms epoch
+    double occupancyBirthTime; // ms epoch, unaffected by detection sleep
     int prev_cx, prev_cy;
 	double prev_angle;
 	int directions;
@@ -105,42 +106,12 @@ typedef struct {
     od_attribute_t *attributes; // Dynamically allocated array
     size_t num_attributes;      // Number of attributes
     bool active;
-    bool synthetic;
-    bool hidden;
-    bool eligible;
-    unsigned int public_id;
 } detection_cache_entry_t;
 
 // ---- THREAD SAFETY ----
 static GMutex detection_mutex;
 
 static GHashTable *detectionCache = NULL;
-static unsigned int next_static_object_id = 0;
-
-const char *NiceName(const char *input);
-
-static const char *const known_detection_labels[] = {
-    "Human", "Head", "Car", "Truck", "Bus", "Bike", "Vehicle", "Other",
-    "LicensePlate", "Animal", "Hat", "Helmet", "Bag", "Trailer", "Unknown"
-};
-
-static void initialize_detection_labels(void) {
-    cJSON *labels = cJSON_CreateStringArray(known_detection_labels,
-        sizeof(known_detection_labels) / sizeof(known_detection_labels[0]));
-    if (!labels) {
-        LOG_WARN("%s: Failed to create the static detection label list\n", __func__);
-        return;
-    }
-    ACAP_STATUS_SetObject("detections", "labels", labels);
-    cJSON_Delete(labels);
-}
-
-static void refresh_detection_source_status(void) {
-    cJSON *source = VOD_Detector_Information();
-    if (!source) return;
-    ACAP_STATUS_SetObject("detections", "source", source);
-    cJSON_Delete(source);
-}
 
 static int config_tracker_confidence = 1;
 static int config_min_confidence = 50;
@@ -157,7 +128,6 @@ static int config_cutoff_x1 = 50;
 static int config_cutoff_y1 = 50;
 static int config_cutoff_x2 = 950;
 static int config_cutoff_y2 = 950;
-static double config_static_object_min_age = 1.0;
 
 /* ── Polygon AOI and Exclusion Zones ─────────────────────────────── */
 typedef struct { int x, y; } od_poly_pt_t;
@@ -295,8 +265,6 @@ void ObjectDetection_Config(cJSON* data) {
     config_min_width = cJSON_GetObjectItem(data, "minWidth") ? cJSON_GetObjectItem(data, "minWidth")->valueint : 10;
     config_max_width = cJSON_GetObjectItem(data, "maxWidth") ? cJSON_GetObjectItem(data, "maxWidth")->valueint : 800;
     config_hanging_objects = 0;
-    config_static_object_min_age = cJSON_GetObjectItem(data, "staticObjectMinAge") ?
-        cJSON_GetObjectItem(data, "staticObjectMinAge")->valuedouble : 1.0;
     cJSON *cutoff = cJSON_GetObjectItem(data, "cutoff");
     if (cutoff) {
         config_cutoff_active = cJSON_GetObjectItem(cutoff, "active") ? cJSON_IsTrue(cJSON_GetObjectItem(cutoff, "active")) : 0;
@@ -392,18 +360,6 @@ typedef struct {
     int timer;
 } tracker_callback_data_t;
 
-static void add_output_id(cJSON *object, const detection_cache_entry_t *entry) {
-    if (entry->public_id)
-        cJSON_AddNumberToObject(object, "id", entry->public_id);
-    else
-        cJSON_AddStringToObject(object, "id", entry->id);
-}
-
-static void assign_static_object_id(detection_cache_entry_t *entry) {
-    if (VOD_Static_Object_Mode() && !entry->public_id)
-        entry->public_id = ++next_static_object_id;
-}
-
 static cJSON* build_tracker_json(detection_cache_entry_t *entry, int timer, bool *should_publish) {
     *should_publish = false;
     cJSON *obj = cJSON_CreateObject();
@@ -411,16 +367,15 @@ static cJSON* build_tracker_json(detection_cache_entry_t *entry, int timer, bool
     if( entry->active == true ) {
         if (!entry->valid) { cJSON_Delete(obj); return NULL; }
         if (entry->trackerSleep) { cJSON_Delete(obj); return NULL; }
-        if (entry->hidden) { cJSON_Delete(obj); return NULL; }
     }
     const char* label = NiceName(entry->class_name);
     if (!label) { cJSON_Delete(obj); return NULL; }
-    if (ObjectDetection_Blacklisted(label)) { cJSON_Delete(obj); return NULL; }
+    if (entry->active && ObjectDetection_Blacklisted(label)) { cJSON_Delete(obj); return NULL; }
 
     cJSON_AddStringToObject(obj, "class", label);
     cJSON_AddNumberToObject(obj, "confidence", entry->confidence);
     cJSON_AddNumberToObject(obj, "age", entry->age);
-    cJSON_AddNumberToObject(obj, "distance", floor(entry->distance/10 + 0.5));
+    cJSON_AddNumberToObject(obj, "distance", floor(entry->distance/10.0 + 0.5));
     cJSON_AddNumberToObject(obj, "directions", entry->directions);
     cJSON_AddNumberToObject(obj, "x", entry->x);
     cJSON_AddNumberToObject(obj, "y", entry->y);
@@ -439,7 +394,7 @@ static cJSON* build_tracker_json(detection_cache_entry_t *entry, int timer, bool
     cJSON_AddNumberToObject(obj, "maxIdle", entry->max_idle_duration);
 	cJSON_AddNumberToObject(obj, "speed", entry->speed);
 	cJSON_AddNumberToObject(obj, "maxSpeed", entry->maxSpeed);
-    add_output_id(obj, entry);
+    cJSON_AddStringToObject(obj, "id", entry->id);
     if( entry->sleep && !entry->trackerSleep) {
         cJSON_AddBoolToObject(obj, "active", 0);
         entry->trackerSleep = 1;
@@ -500,9 +455,31 @@ static cJSON* build_tracker_json(detection_cache_entry_t *entry, int timer, bool
     return obj;
 }
 
-static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list) {
+static void queue_tracker_update(GList **list, cJSON *tracker, int timer) {
+    if (!tracker)
+        return;
+    tracker_callback_data_t *data = malloc(sizeof(*data));
+    if (!data) {
+        LOG_WARN("%s: Failed to allocate tracker callback\n", __func__);
+        cJSON_Delete(tracker);
+        return;
+    }
+    data->payload = tracker;
+    data->timer = timer;
+    *list = g_list_prepend(*list, data);
+}
+
+static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list,
+                                    cJSON **occupancy_list) {
     cJSON *arr = cJSON_CreateArray();
-    if (!arr) return NULL;
+    *occupancy_list = cJSON_CreateArray();
+    if (!arr || !*occupancy_list) {
+        LOG_WARN("%s: Failed to allocate detection snapshots\n", __func__);
+        cJSON_Delete(arr);
+        cJSON_Delete(*occupancy_list);
+        *occupancy_list = NULL;
+        return NULL;
+    }
     GHashTableIter iter;
     gpointer key, value;
     g_hash_table_iter_init(&iter, cache);
@@ -511,14 +488,27 @@ static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list) {
         cJSON *obj = cJSON_CreateObject();
         if (!obj || !entry || !entry->id) continue;
         if (!entry->valid ) { cJSON_Delete(obj); continue; }
-        if( entry->active == true && (entry->sleep || entry->hidden)) { cJSON_Delete(obj); continue; }
+        if (entry->active && config_max_idle && entry->idle_duration > config_max_idle)
+            entry->sleep = true;
+        if (!entry->active || entry->sleep) {
+            if (!entry->trackerSleep) {
+                bool should_publish = false;
+                cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
+                if (should_publish)
+                    queue_tracker_update(tracker_list, tracker_json, 0);
+            }
+        }
+        if (!entry->active) {
+            cJSON_Delete(obj);
+            continue;
+        }
         const char* label = NiceName(entry->class_name);
         if (!label) { cJSON_Delete(obj); continue; }
         if (ObjectDetection_Blacklisted(label)) { cJSON_Delete(obj); continue; }
         cJSON_AddStringToObject(obj, "class", label);
         cJSON_AddNumberToObject(obj, "confidence", entry->confidence);
         cJSON_AddNumberToObject(obj, "age", entry->age);
-        cJSON_AddNumberToObject(obj, "distance", floor(entry->distance/10 + 0.5));
+        cJSON_AddNumberToObject(obj, "distance", floor(entry->distance/10.0 + 0.5));
         cJSON_AddNumberToObject(obj, "x", entry->x);
         cJSON_AddNumberToObject(obj, "y", entry->y);
         cJSON_AddNumberToObject(obj, "w", entry->w);
@@ -529,29 +519,8 @@ static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list) {
         cJSON_AddNumberToObject(obj, "dy", entry->dy);
         cJSON_AddNumberToObject(obj, "timestamp", entry->timestamp);
         cJSON_AddNumberToObject(obj, "idle", entry->idle_duration);
-        add_output_id(obj, entry);
-        if (entry->synthetic)
-            cJSON_AddBoolToObject(obj, "synthetic", true);
-        if( config_max_idle && entry->idle_duration > config_max_idle && entry->active ) {
-            cJSON_AddBoolToObject(obj, "active", 0);
-            entry->sleep = true;
-        } else {
-            cJSON_AddBoolToObject(obj, "active", entry->active);
-        }
-        if( entry->active == false ) {
-            // Collect tracker for callback later (outside mutex)
-            bool should_publish = false;
-            cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
-            if (should_publish && tracker_json) {
-                tracker_callback_data_t *cb_data = malloc(sizeof(tracker_callback_data_t));
-                if (cb_data) {
-                    cb_data->payload = cJSON_Duplicate(tracker_json, 1);
-                    cb_data->timer = 0;
-                    *tracker_list = g_list_prepend(*tracker_list, cb_data);
-                }
-                cJSON_Delete(tracker_json);
-            }
-        }
+        cJSON_AddStringToObject(obj, "id", entry->id);
+        cJSON_AddBoolToObject(obj, "active", true);
         for (size_t a = 0; a < entry->num_attributes; ++a) {
             if (strlen(entry->attributes[a].name) && strlen(entry->attributes[a].value)) {
                 const char* aKey = entry->attributes[a].name;
@@ -601,7 +570,30 @@ static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list) {
                 LOG_WARN("%s: Invalid attribute or value\n", __func__);
             }
         }
-        cJSON_AddItemToArray(arr, obj);
+        if (!entry->sleep) {
+            cJSON *visible = cJSON_Duplicate(obj, 1);
+            if (!visible) {
+                LOG_WARN("%s: Failed to duplicate detection\n", __func__);
+                cJSON_Delete(obj);
+                cJSON_Delete(arr);
+                cJSON_Delete(*occupancy_list);
+                *occupancy_list = NULL;
+                return NULL;
+            }
+            cJSON_AddItemToArray(arr, visible);
+        }
+        cJSON *occupancy_age = cJSON_GetObjectItem(obj, "age");
+        if (!occupancy_age || !cJSON_AddBoolToObject(obj, "moving", !entry->idle)) {
+            LOG_WARN("%s: Failed to add occupancy state\n", __func__);
+            cJSON_Delete(obj);
+            cJSON_Delete(arr);
+            cJSON_Delete(*occupancy_list);
+            *occupancy_list = NULL;
+            return NULL;
+        }
+        cJSON_SetNumberValue(occupancy_age,
+                             round(10.0 * ((entry->timestamp - entry->occupancyBirthTime) / 1000.0)) / 10.0);
+        cJSON_AddItemToArray(*occupancy_list, obj);
     }
     return arr;
 }
@@ -680,13 +672,7 @@ void distinct_direction_change(detection_cache_entry_t *entry, int cx, int cy) {
     entry->prev_angle = cur_angle;
 }
 
-static void VOD_Data(const vod_object_t *objects, size_t num_objects,
-                     vod_batch_origin_t origin, void *user_data) {
-    if (origin == VOD_BATCH_RESET) {
-        ObjectDetection_Reset();
-        return;
-    }
-    bool synthetic = origin == VOD_BATCH_SYNTHETIC;
+static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user_data) {
     g_mutex_lock(&detection_mutex);
     if (!detectionCache) {
         detectionCache = g_hash_table_new_full(g_str_hash, g_str_equal, free, free_detection_cache_entry);
@@ -752,26 +738,31 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
             }
         }
         if (rw < 5 || rh < 5) valid = false;
-        if (ObjectDetection_Blacklisted(obj->class_name)) valid = false;
+        const char *class_name = obj->class_name;
+        for (size_t a = 0; obj->attributes && a < obj->num_attributes; ++a) {
+            if (obj->attributes[a].name && obj->attributes[a].value &&
+                strcmp(obj->attributes[a].name, "vehicle_type") == 0 &&
+                obj->attributes[a].value[0]) {
+                class_name = obj->attributes[a].value;
+                break;
+            }
+        }
+        if (ObjectDetection_Blacklisted(NiceName(class_name))) valid = false;
         if (rw < config_min_width || rh < config_min_height) valid = false;
         if (rw > config_max_width || rh > config_max_height) valid = false;
-        bool eligible = valid;
         detection_cache_entry_t *entry = (detection_cache_entry_t*)g_hash_table_lookup(detectionCache, obj->id);
-        if (!entry && VOD_Static_Object_Mode() && obj->previous_id[0]) {
-            gpointer old_key = NULL;
-            gpointer old_value = NULL;
-            if (g_hash_table_steal_extended(detectionCache, obj->previous_id, &old_key, &old_value)) {
-                entry = old_value;
-                free(old_key);
-                snprintf(entry->id, sizeof(entry->id), "%s", obj->id);
-                char *new_key = strdup(entry->id);
-                if (new_key)
-                    g_hash_table_insert(detectionCache, new_key, entry);
-                else {
-                    free_detection_cache_entry(entry);
-                    entry = NULL;
+        if (!valid) {
+            if (entry) {
+                if (entry->valid && entry->active && !entry->trackerSleep) {
+                    entry->active = false;
+                    bool should_publish = false;
+                    cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
+                    if (should_publish)
+                        queue_tracker_update(&pending_tracker_callbacks, tracker_json, 0);
                 }
+                g_hash_table_remove(detectionCache, obj->id);
             }
+            continue;
         }
         if (!entry) {
             entry = calloc(1, sizeof(detection_cache_entry_t));
@@ -787,8 +778,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
             entry->id[sizeof(entry->id) - 1] = '\0';
             strncpy(entry->class_name, obj->class_name, sizeof(entry->class_name)-1);
             entry->class_name[sizeof(entry->class_name) - 1] = '\0';
-            if (obj->confidence > entry->confidence)
-                entry->confidence = obj->confidence;
+            entry->confidence = obj->confidence;
             entry->x = rx;
             entry->y = ry;
             entry->w = rw;
@@ -800,6 +790,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
             entry->bx = cx;
             entry->by = cy;
             entry->birthTime = now;
+            entry->occupancyBirthTime = now;
             entry->timestamp = now;
             entry->previousTimestamp = now;
             entry->prev_cx = cx;
@@ -808,8 +799,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
 			entry->directions = 0;
             entry->age = 0.0f;
             entry->max_idle_duration = 0;
-            entry->eligible = eligible;
-            entry->valid = valid && (!VOD_Static_Object_Mode() || config_static_object_min_age <= 0.0);
+            entry->valid = valid;
             entry->idle = false;
 			entry->speed = 0;
 			entry->maxSpeed = 0;
@@ -819,16 +809,13 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
             entry->idle_start_time = now;
             entry->attributes = clone_attributes(obj->attributes, obj->num_attributes, &entry->num_attributes);
             entry->active = obj->active;
-            entry->synthetic = synthetic;
-            entry->hidden = obj->hidden;
-            if (entry->valid) assign_static_object_id(entry);
             char *keycopy = strdup(entry->id);
             if (!keycopy) {
                 free_detection_cache_entry(entry);
                 continue;
             }
 			Adjust_For_VehicleType(entry);
-            if (valid && !synthetic) {
+			if (valid) {
                 bool should_publish = false;
                 cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
                 if (should_publish && tracker_json) {
@@ -844,10 +831,6 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
             g_hash_table_insert(detectionCache, keycopy, entry);
 
         } else {
-            entry->eligible = eligible;
-            bool became_valid = false;
-            if (VOD_Static_Object_Mode())
-                valid = eligible && (now - entry->birthTime) / 1000.0 >= config_static_object_min_age;
             // Cut-off area guard: detect when an existing tracked object moves outside the
             // defined cut-off boundary.  When the object's center exits the area, it is
             // finalized ("lost").  If VOD later reuses the same ID (the object re-enters),
@@ -889,6 +872,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
                     entry->dx = 0;
                     entry->dy = 0;
                     entry->birthTime = now;
+                    entry->occupancyBirthTime = now;
                     entry->timestamp = now;
                     entry->previousTimestamp = now;
                     entry->prev_cx = cx;
@@ -905,8 +889,6 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
                     entry->idle = false;
                     entry->sleep = false;
                     entry->trackerSleep = false;
-                    entry->hidden = obj->hidden;
-                    entry->public_id = 0;
                     if (entry->attributes) {
                         free(entry->attributes);
                         entry->attributes = NULL;
@@ -930,44 +912,6 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
                     }
                     continue;  // Skip normal update processing
                 }
-            }
-            if (synthetic) {
-                if (!entry->idle) {
-                    entry->idle = true;
-                    entry->idle_start_time = now;
-                }
-                entry->idle_duration = (now - entry->idle_start_time) / 1000.0f;
-                if (entry->idle_duration > entry->max_idle_duration)
-                    entry->max_idle_duration = floor((entry->idle_duration * 10) + 0.5) / 10.0;
-                entry->timestamp = now;
-                entry->age = round(10.0 * ((now - entry->birthTime) / 1000.0)) / 10.0;
-                entry->active = obj->active;
-                entry->synthetic = true;
-                entry->hidden = obj->hidden;
-                if (VOD_Static_Object_Mode() && !entry->valid && entry->eligible &&
-                    (now - entry->birthTime) / 1000.0 >= config_static_object_min_age) {
-                    entry->valid = true;
-                    assign_static_object_id(entry);
-                    bool should_publish = false;
-                    cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
-                    if (should_publish && tracker_json) {
-                        tracker_callback_data_t *cb_data = malloc(sizeof(tracker_callback_data_t));
-                        if (cb_data) {
-                            cb_data->payload = cJSON_Duplicate(tracker_json, 1);
-                            cb_data->timer = 0;
-                            pending_tracker_callbacks = g_list_prepend(pending_tracker_callbacks, cb_data);
-                        }
-                        cJSON_Delete(tracker_json);
-                    }
-                }
-                if (entry->attributes) {
-                    free(entry->attributes);
-                    entry->attributes = NULL;
-                    entry->num_attributes = 0;
-                }
-                entry->attributes = clone_attributes(obj->attributes, obj->num_attributes,
-                                                     &entry->num_attributes);
-                continue;
             }
             float dist = calc_distance(entry->prev_cx, entry->prev_cy, cx, cy);
             if (dist < IDLE_THRESHOLD_PCT) {
@@ -993,11 +937,6 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
                     entry->max_idle_duration = 0;
                     entry->distance = 0;
                     dist = 0;
-                    if (VOD_Static_Object_Mode()) {
-                        entry->valid = false;
-                        entry->public_id = 0;
-                        valid = false;
-                    }
                 }
                 entry->trackerSleep = false;
                 entry->distance += dist;
@@ -1034,11 +973,9 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
             entry->dx = cx - entry->bx;
             entry->dy = cy - entry->by;
             entry->age = round(10.0 * ((now - entry->birthTime) / 1000.0)) / 10.0;
-            if( entry->valid == false && valid == true) {
+            bool became_valid = !entry->valid && valid;
+            if (became_valid)
                 entry->valid = true;
-                assign_static_object_id(entry);
-                became_valid = true;
-            }
             if (entry->attributes) {
                 free(entry->attributes);
                 entry->attributes = NULL;
@@ -1046,10 +983,10 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
             }
             entry->attributes = clone_attributes(obj->attributes, obj->num_attributes, &entry->num_attributes);
             entry->active = obj->active;
-			entry->synthetic = false;
-            entry->hidden = obj->hidden;
+            strncpy(entry->class_name, obj->class_name, sizeof(entry->class_name) - 1);
+            entry->class_name[sizeof(entry->class_name) - 1] = '\0';
 			Adjust_For_VehicleType(entry);
-            if (became_valid) {
+            if (became_valid && entry->active) {
                 bool should_publish = false;
                 cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
                 if (should_publish && tracker_json) {
@@ -1066,9 +1003,9 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
     }
 
     // Build detections JSON (this also collects more tracker callbacks)
-    cJSON *detections_json = build_detections_json(detectionCache, &pending_tracker_callbacks);
-    cJSON *detections_payload = detections_json ? cJSON_Duplicate(detections_json, 1) : NULL;
-    if (detections_json) cJSON_Delete(detections_json);
+    cJSON *occupancy_payload = NULL;
+    cJSON *detections_payload = build_detections_json(detectionCache, &pending_tracker_callbacks,
+                                                       &occupancy_payload);
 
     // Remove inactive objects
     g_hash_table_iter_init(&iter, detectionCache);
@@ -1088,7 +1025,10 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects,
 
     // Now call callbacks WITHOUT holding the mutex
     if (detectionsCallback && detections_payload) {
-        detectionsCallback(detections_payload);
+        detectionsCallback(detections_payload, occupancy_payload);
+    } else {
+        cJSON_Delete(detections_payload);
+        cJSON_Delete(occupancy_payload);
     }
 
     for (GList *l = pending_tracker_callbacks; l != NULL; l = l->next) {
@@ -1106,6 +1046,7 @@ void ObjectDetection_Reset() {
 
     GList *pending_tracker_callbacks = NULL;
     cJSON *detections_payload = NULL;
+    cJSON *occupancy_payload = NULL;
 
     if (detectionCache) {
         // Temporary hash table to hold valid objects for publishing
@@ -1125,9 +1066,8 @@ void ObjectDetection_Reset() {
         }
 
         // Build detections for valid objects
-        cJSON *detections_json = build_detections_json(validCache, &pending_tracker_callbacks);
-        detections_payload = detections_json ? cJSON_Duplicate(detections_json, 1) : NULL;
-        if (detections_json) cJSON_Delete(detections_json);
+        detections_payload = build_detections_json(validCache, &pending_tracker_callbacks,
+                                                    &occupancy_payload);
 
         // Destroy the old cache
         g_hash_table_destroy(detectionCache);
@@ -1144,7 +1084,10 @@ void ObjectDetection_Reset() {
 
     // Now call callbacks WITHOUT holding the mutex
     if (detectionsCallback && detections_payload) {
-        detectionsCallback(detections_payload);
+        detectionsCallback(detections_payload, occupancy_payload);
+    } else {
+        cJSON_Delete(detections_payload);
+        cJSON_Delete(occupancy_payload);
     }
 
     for (GList *l = pending_tracker_callbacks; l != NULL; l = l->next) {
@@ -1158,7 +1101,6 @@ void ObjectDetection_Reset() {
 }
 
 gboolean update_trackers(gpointer user_data) {
-    refresh_detection_source_status();
     g_mutex_lock(&detection_mutex);
     if( !detectionCache ) {
         g_mutex_unlock(&detection_mutex);
@@ -1190,8 +1132,7 @@ gboolean update_trackers(gpointer user_data) {
             g_hash_table_iter_remove(&iter);
             continue;
         }
-        if( entry->active == true && !entry->hidden &&
-            now - entry->last_published_tracker > 1500 ) {
+        if( entry->active == true && now - entry->last_published_tracker > 1500 ) {
             bool should_publish = false;
             cJSON *tracker_json = build_tracker_json(entry, 1, &should_publish);
             if (should_publish && tracker_json) {
@@ -1231,19 +1172,20 @@ int ObjectDetection_Init(ObjectDetection_Callback detections, TrackerDetection_C
 	cJSON* settings = ACAP_Get_Config("settings");
 	cJSON* scene = settings?cJSON_GetObjectItem(settings,"scene"):0;
 	cJSON* tracker_confidence = scene?cJSON_GetObjectItem(scene,"tracker_confidence"):0;
-    cJSON* static_objects = scene?cJSON_GetObjectItem(scene,"staticObjectsExperimental"):0;
-    cJSON* datahub_topic = scene?cJSON_GetObjectItem(scene,"dataHubTopic"):0;
 	if( tracker_confidence && tracker_confidence->type==cJSON_False)
 		allow_predictions = 1;
-    initialize_detection_labels();
-    if (datahub_topic) {
-        if (!cJSON_IsString(datahub_topic) || !VOD_Set_Topic(datahub_topic->valuestring)) {
-            LOG_WARN("%s: Invalid scene.dataHubTopic; detection source not started\n", __func__);
-            g_mutex_unlock(&detection_mutex);
-            return 0;
-        }
+
+    static const char *const known_labels[] = {
+        "Human", "Head", "Car", "Truck", "Bus", "Bike", "Vehicle", "Other",
+        "LicensePlate", "Animal", "Hat", "Helmet", "Bag", "Trailer", "Unknown"
+    };
+    cJSON* labels = cJSON_CreateStringArray(known_labels,
+        sizeof(known_labels) / sizeof(known_labels[0]));
+    if (labels) {
+        ACAP_STATUS_SetObject("detections", "labels", labels);
+        cJSON_Delete(labels);
     } else {
-        VOD_Set_Static_Object_Mode(static_objects && cJSON_IsTrue(static_objects));
+        LOG_WARN("%s: Failed to create the detection label list\n", __func__);
     }
 
     if (VOD_Init(0, VOD_Data, NULL, allow_predictions) != 0) {
@@ -1253,7 +1195,6 @@ int ObjectDetection_Init(ObjectDetection_Callback detections, TrackerDetection_C
         return 0;
     }
 
-    refresh_detection_source_status();
     g_timeout_add_seconds(1, update_trackers, NULL);	
     LOG_TRACE("%s: Exit\n",__func__);
     g_mutex_unlock(&detection_mutex);
@@ -1273,20 +1214,4 @@ cJSON* ObjectDetection_Labels(void) {
         return NULL;
     }
     return cJSON_Duplicate(labels, 1);
-}
-
-cJSON* ObjectDetection_Source_Status(void) {
-    return VOD_Detector_Information();
-}
-
-void ObjectDetection_Shutdown(void) {
-    VOD_Shutdown();
-    g_mutex_lock(&detection_mutex);
-    if (detectionCache) {
-        g_hash_table_destroy(detectionCache);
-        detectionCache = NULL;
-    }
-    detectionsCallback = NULL;
-    trackerCallback = NULL;
-    g_mutex_unlock(&detection_mutex);
 }

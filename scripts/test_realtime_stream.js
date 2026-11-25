@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const test = require('node:test');
 const vm = require('node:vm');
 
@@ -105,4 +107,86 @@ test('all live pages use the required fixed feed with no browser broker client',
             new vm.Script(script[1], { filename: file });
         }
     }
+});
+
+test('MQTT publishing switches do not hide local visualizations', () => {
+    const pages = ['detections', 'events', 'occupancy', 'paths', '_paths', 'trackers', 'geospace'];
+    for (const page of pages) {
+        const html = fs.readFileSync(path.join(root, `${page}.html`), 'utf8');
+        assert.doesNotMatch(html, /classList\.toggle\('hidden',\s*!.*settings\.publish/);
+        assert.match(html, /switch-label">Publish to MQTT</);
+    }
+    const detections = fs.readFileSync(path.join(root, 'detections.html'), 'utf8');
+    assert.doesNotMatch(detections, /setPublishToolsVisible/);
+});
+
+test('accepts camera proxy paths for each realtime feed and rejects other paths', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../app/RealtimeStream.c'), 'utf8');
+    const start = source.indexOf('enum { DETECTIONS');
+    const end = source.indexOf('static void log_rejected_request', start);
+    assert.ok(start >= 0 && end > start);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dataq-realtime-test-'));
+    try {
+        const input = path.join(directory, 'routes.c');
+        const executable = path.join(directory, 'routes');
+        fs.writeFileSync(input, `
+#include <assert.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+${source.slice(start, end)}
+int main(void) {
+    assert(request_feeds("/local/dataq/realtime/detections") == DETECTIONS);
+    assert(request_feeds("/local/DataQ/realtime/detections") == DETECTIONS);
+    assert(request_feeds("/realtime/paths") == PATHS);
+    assert(request_feeds("/trackers") == TRACKERS);
+    assert(request_feeds("/occupancy") == OCCUPANCY);
+    assert(topic_feed("custom/nested/occupancy-objects/serial", "serial") == 0);
+    assert(topic_feed("custom/nested/occupancy/serial/area", "serial") == OCCUPANCY);
+    assert(request_feeds("/geospace") == (TRACKERS | GEOSPACE));
+    assert(request_feeds("/events") == EVENTS);
+    assert(request_feeds("/local/other/realtime/detections") == 0);
+    assert(request_feeds("/local/dataq/realtime/detections/extra") == 0);
+    assert(request_feeds(NULL) == 0);
+    return 0;
+}
+`);
+        execFileSync('cc', ['-std=c99', '-Wall', '-Wextra', '-Werror', input, '-o', executable]);
+        execFileSync(executable);
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+test('uses an admin-protected reverse proxy and removes obsolete WebSocket settings', () => {
+    const appRoot = path.join(__dirname, '../app');
+    const manifest = JSON.parse(fs.readFileSync(path.join(appRoot, 'manifest.json'), 'utf8'));
+    const settings = JSON.parse(fs.readFileSync(path.join(appRoot, 'settings/settings.json'), 'utf8'));
+    const proxy = manifest.acapPackageConf.configuration.reverseProxy;
+
+    assert.deepEqual(proxy, [{
+        apiPath: 'realtime',
+        target: 'http://localhost:39081/',
+        access: 'admin'
+    }]);
+    assert.ok(manifest.acapPackageConf.configuration.httpConfig.some(
+        entry => entry.name === 'occupancyhistory' && entry.access === 'admin' && entry.type === 'fastCgi'));
+    assert.equal('WS_Port' in settings, false);
+    assert.equal('WSS_Port' in settings, false);
+    assert.equal('tls' in settings, false);
+
+    const mqtt = fs.readFileSync(path.join(root, 'mqtt.html'), 'utf8');
+    assert.match(mqtt, /id="mqtt_address"/);
+    assert.match(mqtt, /id="mqtt_tls"/);
+});
+
+test('uses the lowercase package identity consistently with VOD', () => {
+    const appRoot = path.join(__dirname, '../app');
+    const manifest = JSON.parse(fs.readFileSync(path.join(appRoot, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.acapPackageConf.setup.appName, 'dataq');
+    assert.equal(manifest.acapPackageConf.setup.friendlyName, 'DataQ');
+    assert.match(fs.readFileSync(path.join(appRoot, 'Makefile'), 'utf8'), /^PROG1\s*=\s*dataq\r?$/m);
+    assert.match(fs.readFileSync(path.join(appRoot, 'main.c'), 'utf8'), /^#define APP_PACKAGE "dataq"\r?$/m);
+    assert.ok(manifest.resources.dbus.requiredMethods.includes('com.axis.VideoObjectDetection1.Scene.SubscribeSocket'));
 });

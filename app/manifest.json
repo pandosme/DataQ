@@ -1,20 +1,14 @@
 {
-	   "schemaVersion": "2.2.0",
+    "schemaVersion": "1.7.3",
     "acapPackageConf": {
         "setup": {
-			"friendlyName": "DataQ",
-			"appName": "dataq",
+            "friendlyName": "DataQ",
+            "appName": "dataq",
             "vendor": "fred@juhlin.me",
-			"vendorId": "6d8351dbbe",
+            "embeddedSdkVersion": "3.0",
+            "vendorUrl": "https://pandosme.github.io",
             "runMode": "respawn",
-			"version": "4.1.0",
-            "vendorUrl": "https://pandosme.github.io",			
-			"compatibleOsVersions": [
-				{
-					"min": "12",
-					"max": "13"
-				}
-			]
+            "version": "4.0.0"
         },
         "configuration": {
 			"settingPage": "index.html",
@@ -22,6 +16,7 @@
 				{"name": "app","access": "admin","type": "fastCgi"},
 				{"name": "settings","access": "admin","type": "fastCgi"},
 				{"name": "status","access": "admin","type": "fastCgi"},
+				{"name": "occupancyhistory","access": "admin","type": "fastCgi"},
 				{"name": "mqtt","access": "admin","type": "fastCgi"},
 				{"name": "certs","access": "admin","type": "fastCgi"},
 				{"name": "objectdetections","access": "admin","type": "fastCgi"},
@@ -37,12 +32,12 @@
 		}
     },
 	"resources": {
-		"deviceDataHub": {
-			"enabled": true
-		},
 		"dbus": {
 			"requiredMethods": [
-				"com.axis.HTTPConf1.VAPIXServiceAccounts1.GetCredentials"
+				"com.axis.HTTPConf1.VAPIXServiceAccounts1.GetCredentials",
+				"com.axis.VideoObjectDetection1.Scene.SubscribeSocket",
+				"com.axis.VideoObjectDetection1.Scene.UnsubscribeSocket",
+				"com.axis.VideoObjectDetection1.Scene.GetAll"
 			]
 		}
 	}

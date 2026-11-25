@@ -9,7 +9,7 @@
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
     <script src="js/media-stream-player.min.js"></script>
-    <script src="js/video-geometry.js"></script>
+    <script src="js/realtime.js"></script>
     <script src="js/labelselector.js"></script>
     <script src="js/polygon-editor.js"></script>
     <style>
@@ -54,7 +54,7 @@
                             <input type="checkbox" id="pageToggle">
                             <span class="slider round"></span>
                         </label>
-                        <span class="switch-label">Publish Detections</span>
+                        <span class="switch-label">Publish to MQTT</span>
                     </div>
                     <div id="connectionStatus" class="connection-status">
                         <span id="statusMessage">Connected</span>
@@ -159,18 +159,10 @@
                                     </div>
                                 </div>
 
-                                <div class="card mb-3" id="dataHubCapabilities" style="display:none;">
-                                    <div class="card-header"><h5 class="card-title mb-0">Data Hub Capabilities</h5></div>
-                                    <div class="card-body py-2">
-                                        <div class="small text-muted mb-1">Topic schema properties</div>
-                                        <div id="dataHubProperties" class="d-flex flex-wrap gap-1"></div>
-                                    </div>
-                                </div>
-
                                 <div class="card">
                                     <div class="card-header"><h5 class="card-title mb-0">Label Filter</h5></div>
                                     <div class="card-body">
-                                        <p class="text-muted small">Labels are predefined by DataQ, not discovered from DataHub. Available detections depend on the camera and firmware. Uncheck a label to exclude it.</p>
+                                        <p class="text-muted small">DataQ shows all supported filter labels. Actual detections depend on the camera and firmware.</p>
                                         <div id="labelSelector"></div>
                                     </div>
                                 </div>
@@ -186,8 +178,8 @@
     <div class="toast-container position-fixed top-0 end-0 p-3"></div>
 </div>
 
-<script src="js/realtime.js"></script>
 <script>
+
 let app = null;
 let aoiPolygons = [];
 let exclusions  = [];
@@ -208,7 +200,6 @@ $(document).ready(function () {
             const toggle  = document.getElementById('pageToggle');
 
             toggle.checked = app.settings.publish.detections;
-            setPublishToolsVisible(app.settings.publish.detections);
             toggle.addEventListener('change', function () {
                 app.settings.publish.detections = this.checked;
                 $.ajax({ type: 'POST', url: 'settings', contentType: 'application/json',
@@ -216,7 +207,6 @@ $(document).ready(function () {
                     success: () => showToast('Settings updated', 'info'),
                     error:   () => showToast('Settings update failed', 'danger')
                 });
-                setPublishToolsVisible(this.checked);
             });
 
             $('#scene-confidence').val(app.settings.scene.confidence);
@@ -244,44 +234,11 @@ $(document).ready(function () {
                 ? app.status.detections.labels : []
             );
 
-            $.ajax({ type: 'GET', url: 'objectdetections', dataType: 'json', cache: false,
-                success: function (data) { renderDataHubCapabilities(data && data.source); }
-            });
-
-            ConnectRealtimeStream();
+            connectCameraFeed('detections', onMessageArrived, updateConnectionStatus);
         },
         error: () => showToast('The application is not running', 'danger')
     });
 });
-
-function setPublishToolsVisible(enabled) {
-    const tools = document.getElementById('zoneEditorColumn');
-    const settings = document.getElementById('settingsColumn');
-    if (!tools || !settings) return;
-    tools.style.display = enabled ? '' : 'none';
-    settings.classList.toggle('col-xl-4', enabled);
-    settings.classList.toggle('col-xl-6', !enabled);
-    if (enabled && polyEditor) polyEditor.redraw(drawDetections);
-}
-
-function renderDataHubCapabilities(source) {
-    if (!source || source.transport !== 'device-data-hub') return;
-    const properties = Array.isArray(source.advertised_properties) ? source.advertised_properties.slice().sort() : [];
-    if (!properties.length) return;
-
-    const renderBadges = function (elementId, values) {
-        const target = document.getElementById(elementId);
-        target.replaceChildren();
-        values.forEach(function (value) {
-            const badge = document.createElement('span');
-            badge.className = 'badge text-bg-light border text-dark fw-normal';
-            badge.textContent = value;
-            target.appendChild(badge);
-        });
-    };
-    renderBadges('dataHubProperties', properties);
-    document.getElementById('dataHubCapabilities').style.display = '';
-}
 
 /* ── Polygon editor ──────────────────────────────────────────────── */
 function initPolyEditor() {
@@ -483,13 +440,28 @@ function buildLabelSelector(labels) {
     });
 }
 
-function renderLabelSelector(labels) {
-    if (Array.isArray(labels) && labels.length) {
-        buildLabelSelector(labels);
-        return;
-    }
-    document.getElementById('labelSelector').textContent = 'Could not load the predefined label list.';
-    showToast('Could not load the predefined label list', 'danger');
+function renderLabelSelector(labels, retryCount) {
+    var el = document.getElementById('labelSelector');
+    retryCount = retryCount || 0;
+    if (labels && labels.length) { buildLabelSelector(labels); return; }
+    el.innerHTML = '<p class="text-muted small">Waiting for Object Detection…</p>';
+    $.ajax({ type: 'GET', url: 'status', dataType: 'json', cache: false,
+        success: function (status) {
+            var fetched = (status && status.detections && Array.isArray(status.detections.labels))
+                ? status.detections.labels : [];
+            if (fetched.length) {
+                buildLabelSelector(fetched);
+            } else if (retryCount < 10) {
+                setTimeout(function () { renderLabelSelector([], retryCount + 1); }, 3000);
+            } else {
+                el.innerHTML = '<p class="text-muted small">No labels available.</p>';
+            }
+        },
+        error: function () {
+            if (retryCount < 10) setTimeout(function () { renderLabelSelector([], retryCount + 1); }, 3000);
+            else el.innerHTML = '<p class="text-muted small">Could not load labels.</p>';
+        }
+    });
 }
 
 /* ── Detection overlay ───────────────────────────────────────────── */
@@ -523,12 +495,6 @@ function onMessageArrived(message) {
     if (polyEditor) polyEditor.redraw(drawDetections);
 }
 
-/* ── Read-only camera event stream ───────────────────────────────── */
-function ConnectRealtimeStream() {
-    connectCameraFeed('detections', onMessageArrived, updateConnectionStatus);
-}
-
-
 function updateConnectionStatus(status) {
     var el  = document.getElementById('connectionStatus');
     var msg = document.getElementById('statusMessage');
@@ -542,9 +508,15 @@ function updateConnectionStatus(status) {
 
 /* ── Video ───────────────────────────────────────────────────────── */
 function PlayVideo(aspect, rotation) {
-    const { width: w, height: h, videoWidth: vw, videoHeight: vh } =
-        getVideoGeometry(aspect, rotation);
-    $('#video-view').css({ width: w + 'px', height: h + 'px' });
+    var w = 800, h = 450, vw = 1280, vh = 720;
+    switch (aspect) {
+        case '4:3':   w = 800; h = 600; vw = 800;  vh = 600; break;
+        case '1:1':   w = 800; h = 800; vw = 640;  vh = 640; break;
+        case '16:10': w = 800; h = 500; vw = 800;  vh = 500; break;
+        default:      w = 800; h = 450; vw = 1280; vh = 720; break;
+    }
+    if (rotation === 90 || rotation === 270) { var t = w; w = h; h = t; }
+    $('#video-view').css({ width: '100%', maxWidth: w + 'px', aspectRatio: w + ' / ' + h });
     var sec = (location.protocol === 'https:') ? ' secure=true' : '';
     $('#video').append('<media-stream-player hostname="' + window.location.hostname + '"' + sec
         + ' format="RTP_H264" compression="40" audio="0" resolution="' + vw + 'x' + vh

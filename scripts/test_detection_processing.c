@@ -1,0 +1,208 @@
+#include <assert.h>
+#include <stdio.h>
+#include "../app/ObjectDetection.c"
+
+static int tracker_count;
+static cJSON *last_tracker;
+static cJSON *last_detections;
+static cJSON *last_occupancy;
+
+static void capture_detections(cJSON *payload, cJSON *occupancy) {
+    cJSON_Delete(last_detections);
+    cJSON_Delete(last_occupancy);
+    last_detections = payload;
+    last_occupancy = occupancy;
+}
+
+static void capture_tracker(cJSON *payload, int timer) {
+    assert(timer == 0);
+    ++tracker_count;
+    cJSON_Delete(last_tracker);
+    last_tracker = payload;
+}
+
+static void check_filter_transition(vod_object_t *object, void (*filter)(vod_object_t *)) {
+    int before = tracker_count;
+    VOD_Data(object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 1);
+    assert(tracker_count == before + 1);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(last_tracker, "active")));
+    int last_x = cJSON_GetObjectItem(last_tracker, "x")->valueint;
+
+    filter(object);
+    VOD_Data(object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 0);
+    assert(cJSON_GetArraySize(last_occupancy) == 0);
+    assert(tracker_count == before + 2);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(last_tracker, "active")));
+    assert(cJSON_GetObjectItem(last_tracker, "x")->valueint == last_x);
+    assert(g_hash_table_lookup(detectionCache, object->id) == NULL);
+
+    VOD_Data(object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 0);
+    assert(tracker_count == before + 2);
+}
+
+static void move_outside_aoi(vod_object_t *object) { object->x = 800; }
+static void move_into_exclusion(vod_object_t *object) { object->x = 400; }
+static void lower_confidence(vod_object_t *object) { object->confidence = 20; }
+static void shrink_object(vod_object_t *object) { object->w = 5; }
+
+int main(void) {
+    detectionsCallback = capture_detections;
+    trackerCallback = capture_tracker;
+    vod_object_t object = {
+        .id = "1", .class_name = "human", .confidence = 40,
+        .x = 100, .y = 100, .w = 100, .h = 100, .active = true
+    };
+
+    VOD_Data(&object, 1, NULL);
+    assert(tracker_count == 0);
+    object.confidence = 80;
+    VOD_Data(&object, 1, NULL);
+    assert(tracker_count == 1);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(last_tracker, "active")));
+    assert(cJSON_GetObjectItem(last_tracker, "confidence")->valueint == 80);
+
+    detection_cache_entry_t *entry = g_hash_table_lookup(detectionCache, "1");
+    assert(entry);
+    entry->distance = 126;
+    object.confidence = 55;
+    VOD_Data(&object, 1, NULL);
+    cJSON *item = cJSON_GetArrayItem(last_detections, 0);
+    assert(item);
+    assert(cJSON_GetObjectItem(item, "confidence")->valueint == 80);
+    assert(cJSON_GetObjectItem(item, "distance")->valueint == 13);
+
+    ObjectDetection_Reset();
+    assert(tracker_count == 2);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(last_tracker, "active")));
+    assert(cJSON_GetObjectItem(last_tracker, "distance")->valueint == 13);
+
+    object = (vod_object_t) {
+        .id = "aoi", .class_name = "human", .confidence = 80,
+        .x = 100, .y = 100, .w = 100, .h = 100, .active = true
+    };
+    config_aoi_pts[0] = (od_poly_pt_t) {0, 0};
+    config_aoi_pts[1] = (od_poly_pt_t) {600, 0};
+    config_aoi_pts[2] = (od_poly_pt_t) {600, 1000};
+    config_aoi_pts[3] = (od_poly_pt_t) {0, 1000};
+    config_aoi_n = 4;
+    check_filter_transition(&object, move_outside_aoi);
+    object.x = 100;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 1);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(last_tracker, "active")));
+    ObjectDetection_Reset();
+    config_aoi_n = 0;
+
+    config_exclusion_count = 1;
+    config_exclusions[0].n = 4;
+    config_exclusions[0].pts[0] = (od_poly_pt_t) {350, 0};
+    config_exclusions[0].pts[1] = (od_poly_pt_t) {550, 0};
+    config_exclusions[0].pts[2] = (od_poly_pt_t) {550, 1000};
+    config_exclusions[0].pts[3] = (od_poly_pt_t) {350, 1000};
+    object.id[0] = 'e';
+    check_filter_transition(&object, move_into_exclusion);
+    config_exclusion_count = 0;
+
+    object.x = 100;
+    object.id[0] = 'c';
+    check_filter_transition(&object, lower_confidence);
+    object.confidence = 80;
+    object.id[0] = 's';
+    check_filter_transition(&object, shrink_object);
+
+    object.w = 100;
+    object.id[0] = 'l';
+    config_blacklist = cJSON_Parse("[\"Car\"]");
+    vod_attribute_t type = { .name = "vehicle_type", .value = "car" };
+    strcpy(object.class_name, "vehicle");
+    object.attributes = &type;
+    object.num_attributes = 1;
+    int before = tracker_count;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 0);
+    assert(tracker_count == before);
+    assert(g_hash_table_lookup(detectionCache, object.id) == NULL);
+
+    strcpy(object.class_name, "human");
+    object.attributes = NULL;
+    object.num_attributes = 0;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 1);
+    before = tracker_count;
+    strcpy(object.class_name, "vehicle");
+    object.attributes = &type;
+    object.num_attributes = 1;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 0);
+    assert(tracker_count == before + 1);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(last_tracker, "active")));
+    assert(strcmp(cJSON_GetObjectItem(last_tracker, "class")->valuestring, "Human") == 0);
+
+    strcpy(object.class_name, "car");
+    object.attributes = NULL;
+    object.num_attributes = 0;
+    cJSON_Delete(config_blacklist);
+    config_blacklist = NULL;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 1);
+    before = tracker_count;
+    config_blacklist = cJSON_Parse("[\"Car\"]");
+    ObjectDetection_Reset();
+    assert(cJSON_GetArraySize(last_detections) == 0);
+    assert(tracker_count == before + 1);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(last_tracker, "active")));
+    cJSON_Delete(config_blacklist);
+    config_blacklist = NULL;
+
+    strcpy(object.class_name, "human");
+    VOD_Data(&object, 1, NULL);
+    entry = g_hash_table_lookup(detectionCache, object.id);
+    assert(entry);
+    entry->idle = true;
+    entry->occupancyBirthTime = get_epoch_ms() - 70000;
+    entry->birthTime = entry->occupancyBirthTime;
+    entry->idle_start_time = get_epoch_ms() - 61000;
+    config_max_idle = 60;
+    before = tracker_count;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 0);
+    assert(cJSON_GetArraySize(last_occupancy) == 1);
+    assert(cJSON_GetObjectItem(cJSON_GetArrayItem(last_occupancy, 0), "idle")->valuedouble > 60);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetArrayItem(last_occupancy, 0), "moving")));
+    assert(tracker_count == before + 1);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(last_tracker, "active")));
+    object.x += 60;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetArraySize(last_occupancy) == 1);
+    assert(cJSON_GetObjectItem(cJSON_GetArrayItem(last_occupancy, 0), "idle")->valuedouble == 0);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetArrayItem(last_occupancy, 0), "moving")));
+    assert(cJSON_GetArraySize(last_detections) == 1);
+    assert(cJSON_GetObjectItem(cJSON_GetArrayItem(last_occupancy, 0), "age")->valuedouble >= 70);
+    assert(cJSON_GetObjectItem(cJSON_GetArrayItem(last_detections, 0), "age")->valuedouble < 1);
+    VOD_Data(&object, 1, NULL);
+    entry->idle_start_time = get_epoch_ms() - 11000;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetArrayItem(last_occupancy, 0), "moving")));
+    assert(cJSON_GetObjectItem(cJSON_GetArrayItem(last_occupancy, 0), "age")->valuedouble >= 70);
+    assert(cJSON_GetObjectItem(cJSON_GetArrayItem(last_occupancy, 0), "idle")->valuedouble >= 10);
+    config_max_idle = 0;
+    ObjectDetection_Reset();
+
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 1);
+    before = tracker_count;
+    object.active = false;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetArraySize(last_detections) == 0);
+    assert(tracker_count == before + 1);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(last_tracker, "active")));
+
+    cJSON_Delete(last_tracker);
+    cJSON_Delete(last_detections);
+    cJSON_Delete(last_occupancy);
+    g_hash_table_destroy(detectionCache);
+    return 0;
+}

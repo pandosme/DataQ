@@ -52,15 +52,30 @@ enum { DETECTIONS = 1, PATHS = 2, TRACKERS = 4, OCCUPANCY = 8, GEOSPACE = 16, EV
 
 static unsigned int request_feeds(const char *uri) {
     static const struct { const char *path; unsigned int feeds; } routes[] = {
-        {"/local/dataq/realtime/detections", DETECTIONS},
-        {"/local/dataq/realtime/paths", PATHS},
-        {"/local/dataq/realtime/trackers", TRACKERS},
-        {"/local/dataq/realtime/occupancy", DETECTIONS | OCCUPANCY},
-        {"/local/dataq/realtime/geospace", TRACKERS | GEOSPACE},
-        {"/local/dataq/realtime/events", EVENTS}
+        {"/detections", DETECTIONS},
+        {"/paths", PATHS},
+        {"/trackers", TRACKERS},
+        {"/occupancy", OCCUPANCY},
+        {"/geospace", TRACKERS | GEOSPACE},
+        {"/events", EVENTS}
     };
+    if (!uri)
+        return 0;
+
+    const char *feed_path = uri;
+    const char *realtime_path = strstr(uri, "/realtime/");
+    if (realtime_path) {
+        size_t prefix_length = (size_t)(realtime_path - uri);
+        static const char app_path[] = "/local/dataq";
+        if (prefix_length &&
+            (prefix_length != sizeof(app_path) - 1 ||
+             strncasecmp(uri, app_path, prefix_length) != 0))
+            return 0;
+        feed_path = realtime_path + sizeof("/realtime") - 1;
+    }
+
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++)
-        if (strcmp(uri, routes[i].path) == 0)
+        if (strcmp(feed_path, routes[i].path) == 0)
             return routes[i].feeds;
     return 0;
 }

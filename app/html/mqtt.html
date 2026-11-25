@@ -117,7 +117,6 @@
                         </div>
                     </div>
                 </div>
-
             </div>
         </div>
     </div>
@@ -141,11 +140,6 @@ $(document).ready(function() {
 			$('.sidebar-heading').text(app.manifest.acapPackageConf.setup.friendlyName);
 			$("#mqtt_status").val(app.status.mqtt.status);
 			updateButtonState(app.status.mqtt);
-			if (!app.status.mqtt.connected) {
-				setTimeout(() => {
-					showToast("DataQ is not connected to a broker.  Please go to MQTT Settings");
-				}, 100);
-			}
 		},
 		error: function(response) {
 			showToast("The application is not running",'danger');
@@ -198,14 +192,6 @@ $(document).ready(function() {
     }, 2000);
 
 });
-
-
-
-
-
-
-
-
 
 
 // Function to update button state

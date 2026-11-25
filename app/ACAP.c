@@ -256,7 +256,11 @@ ACAP_ENDPOINT_settings(const ACAP_HTTP_Response response, const ACAP_HTTP_Reques
         }
 
         cJSON_Delete(params);
-        ACAP_FILE_Write("localdata/settings.json", settings);
+        if (!ACAP_FILE_Write("localdata/settings.json", settings)) {
+            LOG_WARN("%s: Failed to save application settings\n", __func__);
+            ACAP_HTTP_Respond_Error(response, 500, "Failed to save settings");
+            return;
+        }
         ACAP_HTTP_Respond_Text(response, "Settings updated successfully");
         return;
     }

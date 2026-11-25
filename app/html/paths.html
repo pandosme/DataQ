@@ -9,7 +9,6 @@
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
     <script src="js/media-stream-player.min.js"></script>
-    <script src="js/video-geometry.js"></script>
     <script src="js/realtime.js"></script>
     <script src="js/areaselect.js"></script>
     <style>
@@ -55,7 +54,7 @@
                                 <input type="checkbox" id="pageToggle">
                                 <span class="slider round"></span>
                             </label>
-                            <span class="switch-label">Publish Paths</span>
+                            <span class="switch-label">Publish to MQTT</span>
                         </div>
                         <div id="connectionStatus" class="connection-status">
                             <span id="statusMessage">Connected</span>
@@ -150,10 +149,8 @@ $(document).ready(function() {
             const paddingPercentage = (aspectHeight / aspectWidth) * 100;
 
             const toggle = document.getElementById('pageToggle');
-            const content = document.getElementById('locationContent');
 
             toggle.checked = app.settings.publish.path;
-            content.classList.toggle('hidden', !app.settings.publish.path);
 
             toggle.addEventListener('change', async function() {
                 try {
@@ -170,7 +167,6 @@ $(document).ready(function() {
                             showToast("Settings update failed", 'danger');
                         }
                     });
-                    content.classList.toggle('hidden', !this.checked);
                 } catch (error) {
                     console.error('Failed to update setting:', error);
                     this.checked = !this.checked;
@@ -180,14 +176,7 @@ $(document).ready(function() {
 
             loadStitchSettings(app.settings.stitch);
 
-            if( app.status.mqtt.connected ) {
-                ConnectRealtimeStream();
-            } else {
-                setTimeout(() => {
-                    updateConnectionStatus('disconnected');
-                    showToast("DataQ is not connected to a broker.  Please go to MQTT Settings", "warning");
-                }, 100);
-            }
+            connectCameraFeed('paths', onMessageArrived, updateConnectionStatus);
 
             $('.video-panel').css('padding-top', `${paddingPercentage}%`);
             PlayVideo(aspectRatio, app.settings.scene.rotation );
@@ -220,10 +209,6 @@ $('#copyButton').click(function() {
     });
 });
 
-function ConnectRealtimeStream() {
-    connectCameraFeed('paths', onMessageArrived, updateConnectionStatus);
-}
-
 function updateConnectionStatus(status) {
     const el = document.getElementById('connectionStatus');
     const msg = document.getElementById('statusMessage');
@@ -243,12 +228,6 @@ function updateConnectionStatus(status) {
             break;
     }
 }
-
-
-
-
-
-
 
 function DrawPaths() {
     var ctx = document.getElementById('detection-canvas').getContext("2d");
@@ -310,10 +289,23 @@ function onMessageArrived(message) {
 }
 
 function PlayVideo(aspect, rotation) {
-    const geometry = getVideoGeometry(aspect, rotation);
-    width = geometry.width;
-    height = geometry.height;
-    const { videoWidth, videoHeight } = geometry;
+    width = 800;
+    height = 450;
+    var videoWidth = 1280;
+    var videoHeight = 720;
+
+    switch (aspect) {
+        case '4:3': width = 800; height = 600; videoWidth = 800; videoHeight = 600;break;
+        case '1:1': width = 800; height = 800; videoWidth = 640; videoHeight = 640;break;
+        case '16:10': width = 800; height = 500; videoWidth = 800; videoHeight = 500;break;
+        default: width = 800; height = 450; videoWidth = 1280; videoHeight = 720;break;
+    }
+
+    if( rotation === 90 || rotation === 270 ) {
+        var temp = width;
+        width = height;
+        height = temp;
+    }
 
     $("#video-view").css("width", width + "px");
     $("#video-view").css("height", height + "px");

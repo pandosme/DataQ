@@ -142,7 +142,7 @@ Every payload published via `MQTT_Publish_JSON` automatically receives three ext
 | `cx`, `cy` | Integer | Center-of-gravity (bottom-center of box) |
 | `age` | Float | Total seconds in scene |
 | `idle` | Float | Seconds since last significant movement |
-| `distance` | Integer | Percent of 2D view traversed |
+| `distance` | Integer | Percent of 2D view traversed, rounded to the nearest whole percent |
 | `dx`, `dy` | Integer | Net displacement from birth position (right/down = positive) |
 | `bx`, `by` | Integer | Birth position in [0,1000] |
 | `active` | Boolean | False on final delete message |
@@ -194,7 +194,7 @@ Every payload published via `MQTT_Publish_JSON` automatically receives three ext
 | `class` | String | Detected class label |
 | `confidence` | Integer | Max confidence during tracking |
 | `age` | Float | Total seconds in scene |
-| `distance` | Integer | Percent of 2D view traversed (can exceed 100) |
+| `distance` | Integer | Percent of 2D view traversed, rounded to the nearest whole percent (can exceed 100) |
 | `dx`, `dy` | Integer | Net x/y displacement (right/down = positive) |
 | `bx`, `by` | Integer | Birth position in [0,1000] |
 | `timestamp` | Float | Epoch milliseconds at birth |

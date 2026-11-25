@@ -9,8 +9,8 @@
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
     <script src="js/media-stream-player.min.js"></script>
-    <script src="js/video-geometry.js"></script>
     <script src="js/realtime.js"></script>
+    <script src="js/settings-backup.js"></script>
     <script src="js/areaselect.js"></script>
 </head>
 
@@ -37,6 +37,16 @@
 
         <div id="page-content-wrapper" class="p-0">
             <div class="container-fluid">
+                <div class="card mt-3">
+                    <div class="card-header"><h5 class="card-title mb-0">Settings backup</h5></div>
+                    <div class="card-body">
+                        <p>Download application and MQTT settings before uninstalling. Passwords, certificates and private keys are not included; restore them separately.</p>
+                        <button type="button" class="btn btn-outline-primary" id="download-settings">Download settings</button>
+                        <label for="upload-settings" class="btn btn-outline-secondary mb-0">Upload settings</label>
+                        <input type="file" id="upload-settings" accept=".json,application/json" hidden>
+                        <p class="text-muted small mt-2 mb-0">Uploading replaces settings and may reconnect MQTT. Restart DataQ afterward.</p>
+                    </div>
+                </div>
                 <div class="col-12">
                     <!-- Main Card -->
                     <div class="card mt-3">
@@ -142,23 +152,6 @@
                                                 <div class="form-check form-switch mb-0">
                                                     <input class="form-check-input" type="checkbox" id="tracker-predictions-switch">
                                                 </div>
-                                            </div>
-                                        </div>
-
-                                        <div class="card">
-                                            <div class="card-header py-2">
-                                                <h6 class="card-title mb-0">DataHub Detection Source</h6>
-                                            </div>
-                                            <div class="card-body py-2 px-3">
-                                                <label class="form-label small" for="datahub-topic">Live detection topic</label>
-                                                <select class="form-select form-select-sm" id="datahub-topic">
-                                                    <option value="com.axis.scene.frame.v1">com.axis.scene.frame.v1</option>
-                                                    <option value="com.axis.scene.frame.experimental.static.v0">com.axis.scene.frame.experimental.static.v0 (experimental)</option>
-                                                </select>
-                                                <p class="text-muted small mt-2 mb-2">Saved in Settings. Restart DataQ to apply. The experimental source retains stationary tracks and may change or disappear. Both sources require classification data from the camera; choosing a topic does not enable classification.</p>
-                                                <p class="text-muted small mb-2">These are fixed supported choices, not discovered topics. DataQ also subscribes to com.axis.scene.object_track.v1 for completed-track summaries, not live bounding boxes.</p>
-                                                <div id="datahub-source-status" class="small mb-2" role="status"></div>
-                                                <button type="button" class="btn btn-success btn-sm" id="btn-save-datahub-topic">Save Detection Source</button>
                                             </div>
                                         </div>
 
@@ -286,6 +279,25 @@ let paths = [];
 let areaSelector = null;
 
 $(document).ready(function() {
+    $('#download-settings').on('click', async function() {
+        try {
+            await downloadSettingsBackup();
+            showToast('Settings backup downloaded', 'info');
+        } catch (error) {
+            showToast('Backup failed: ' + error.message, 'danger');
+        }
+    });
+    $('#upload-settings').on('change', async function() {
+        const file = this.files[0];
+        this.value = '';
+        if (!file || !confirm('Replace current settings from this backup? MQTT may reconnect.')) return;
+        try {
+            await uploadSettingsBackup(file);
+            showToast('Settings restored. Restart DataQ to apply all changes.', 'warning');
+        } catch (error) {
+            showToast('Restore failed: ' + error.message, 'danger');
+        }
+    });
     $.ajax({
         type: "GET",
         url: 'app',
@@ -300,7 +312,6 @@ $(document).ready(function() {
 
             // Load tracker predictions
             $('#tracker-predictions-switch').prop('checked', !app.settings.scene.tracker_confidence);
-            loadDataHubTopic();
 
             // Load cut-off area
             const cutoffSettings = app.settings.scene.cutoff || {};
@@ -321,15 +332,7 @@ $(document).ready(function() {
             $('#scene-maxWidth').val(app.settings.scene.maxWidth || 800);
             $('#scene-maxHeight').val(app.settings.scene.maxHeight || 800);
 
-            // Connect to MQTT if available
-            if (app.status.mqtt.connected) {
-                ConnectRealtimeStream();
-            } else {
-                setTimeout(() => {
-                    updateConnectionStatus('disconnected');
-                    showToast("DataQ is not connected to a broker. Please go to MQTT Settings", "warning");
-                }, 100);
-            }
+            connectCameraFeed('paths', onMessageArrived, updateConnectionStatus);
 
             // Setup video
             PlayVideo(aspectRatio, app.settings.scene.rotation);
@@ -377,8 +380,6 @@ $(document).ready(function() {
         appData.settings.scene.tracker_confidence = !$(this).is(':checked');
         saveSceneSettings();
     });
-
-    $('#btn-save-datahub-topic').on('click', saveDataHubTopic);
 
     // Cut-off area enable switch
     $('#cutoff-enable-switch').on('change', function() {
@@ -453,57 +454,6 @@ $(document).ready(function() {
     });
 });
 
-function loadDataHubTopic() {
-    const scene = appData.settings.scene;
-    const topic = scene.dataHubTopic || (scene.staticObjectsExperimental
-        ? 'com.axis.scene.frame.experimental.static.v0' : 'com.axis.scene.frame.v1');
-    const select = document.getElementById('datahub-topic');
-    if (!Array.from(select.options).some(option => option.value === topic)) {
-        const option = document.createElement('option');
-        option.value = topic;
-        option.textContent = topic + ' (unsupported saved topic; choose a supported source)';
-        select.appendChild(option);
-        showToast('Unsupported saved DataHub topic', 'danger');
-    }
-    select.value = topic;
-    $.ajax({
-        type: 'GET', url: 'objectdetections', dataType: 'json', cache: false,
-        success: function(data) {
-            const source = data && data.source;
-            document.getElementById('datahub-source-status').textContent = source
-                ? 'Active: ' + source.topic + ' | ' + (source.connected ? 'Connected' : 'Disconnected') +
-                  ' | ' + source.classification_status
-                : 'Detection source status unavailable.';
-        },
-        error: function() {
-            document.getElementById('datahub-source-status').textContent = 'Could not read detection source status.';
-        }
-    });
-}
-
-function saveDataHubTopic() {
-    if (!appData) return;
-    const topic = document.getElementById('datahub-topic').value;
-    if (topic !== 'com.axis.scene.frame.v1' &&
-        topic !== 'com.axis.scene.frame.experimental.static.v0') {
-        showToast('Choose a supported DataHub frame topic', 'danger');
-        return;
-    }
-    const scene = Object.assign({}, appData.settings.scene, {
-        dataHubTopic: topic,
-        staticObjectsExperimental: topic === 'com.axis.scene.frame.experimental.static.v0'
-    });
-    $.ajax({
-        type: 'POST', url: 'settings', contentType: 'application/json',
-        data: JSON.stringify({ scene: scene }),
-        success: function() {
-            appData.settings.scene = scene;
-            showToast('Detection source saved. Restart DataQ to apply.', 'warning');
-        },
-        error: function() { showToast('Detection source save failed', 'danger'); }
-    });
-}
-
 function saveSceneSettings() {
     if (!appData) return;
     const payload = { scene: appData.settings.scene };
@@ -530,10 +480,6 @@ function saveStitchSettings() {
     });
 }
 
-function ConnectRealtimeStream() {
-    connectCameraFeed('paths', onMessageArrived, updateConnectionStatus);
-}
-
 function updateConnectionStatus(status) {
     const el = document.getElementById('connectionStatus');
     const msg = document.getElementById('statusMessage');
@@ -553,12 +499,6 @@ function updateConnectionStatus(status) {
             break;
     }
 }
-
-
-
-
-
-
 
 function onMessageArrived(message) {
     var payload = JSON.parse(message.payloadString);
@@ -604,10 +544,23 @@ function DrawPaths() {
 }
 
 function PlayVideo(aspect, rotation) {
-    const geometry = getVideoGeometry(aspect, rotation);
-    width = geometry.width;
-    height = geometry.height;
-    const { videoWidth, videoHeight } = geometry;
+    width = 800;
+    height = 450;
+    var videoWidth = 1280;
+    var videoHeight = 720;
+
+    switch (aspect) {
+        case '4:3': width = 800; height = 600; videoWidth = 800; videoHeight = 600; break;
+        case '1:1': width = 800; height = 800; videoWidth = 640; videoHeight = 640; break;
+        case '16:10': width = 800; height = 500; videoWidth = 800; videoHeight = 500; break;
+        default: width = 800; height = 450; videoWidth = 1280; videoHeight = 720; break;
+    }
+
+    if (rotation === 90 || rotation === 270) {
+        var temp = width;
+        width = height;
+        height = temp;
+    }
 
     $("#video-view").css("width", width + "px");
     $("#video-view").css("height", height + "px");

@@ -20,3 +20,4 @@ RUN . /opt/axis/acapsdk/environment-setup* && acap-build . \
 	-a 'settings/events.json' \
 	-a 'settings/subscriptions.json' \
 	-a 'settings/mqtt.json'
+

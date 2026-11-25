@@ -171,16 +171,11 @@ $(document).ready(function() {
 			$('#deviceChip').text(app.device.chip || '');
 			$('#deviceArch').text(app.device.platform || '');
 
-			// Update ACAP MQTT status
+			// Update the MQTT publisher status; the browser feed is independent.
 			if (app.status.mqtt.connected) {
 				$('#acapStatus').removeClass('bg-danger').addClass('bg-success').text('Connected');
-				ConnectRealtimeStream();
 			} else {
 				$('#acapStatus').removeClass('bg-success').addClass('bg-danger').text('Disconnected');
-				setTimeout(() => {
-					showLiveDataMessage("Live data visualization is unavailable. Check MQTT Settings");
-					showToast("DataQ is not connected to a broker. Please go to MQTT Settings");
-				}, 100);
 			}
 
 			var pretopic = app.mqtt.preTopic;
@@ -207,6 +202,16 @@ $(document).ready(function() {
 			$('.publish-check[data-type="image"]').prop('checked', app.settings.publish.image || false);
 
 			updateSelectAllCheckbox();
+			connectCameraFeed('detections', onMessageArrived, status => {
+				if (status === 'connected') {
+					$('#webStatus').removeClass('bg-danger').addClass('bg-success').text('Connected');
+				} else {
+					$('#webStatus').removeClass('bg-success').addClass('bg-danger')
+						.text(status === 'connecting' ? 'Connecting' : 'Disconnected');
+					if (status === 'disconnected')
+						showLiveDataMessage('Live data stream disconnected; reconnecting.');
+				}
+			});
 		},
 		error: function(response) {
 			showToast("The application is not running",'danger');
@@ -270,21 +275,6 @@ $(document).ready(function() {
 		$('#selectAll').prop('checked', totalCheckboxes === checkedCheckboxes);
 	}
 
-	function ConnectRealtimeStream() {
-		connectCameraFeed('detections', onMessageArrived, function (status) {
-			$('#webStatus').removeClass('bg-danger bg-success')
-				.addClass(status === 'connected' ? 'bg-success' : 'bg-danger')
-				.text(status === 'connected' ? 'Connected' : 'Disconnected');
-			if (status === 'connected') {
-				$('#liveDataAlert').addClass('d-none').removeClass('show');
-			} else if (status === 'disconnected') {
-				showLiveDataMessage('Camera event stream disconnected. Retrying.');
-			}
-		});
-	}
-
-
-
 	function onMessageArrived(message) {
 		try {
 			var payload = JSON.parse(message.payloadString);
@@ -298,9 +288,6 @@ $(document).ready(function() {
 			detectionTimeout = setTimeout(() => updateDetectionBadge(0), 3000);
 		} catch(e) {}
 	}
-
-
-
 
 });
 

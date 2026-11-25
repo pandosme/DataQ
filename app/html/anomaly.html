@@ -11,7 +11,6 @@
   <script src="js/jquery-3.7.1.min.js"></script>
   <script src="js/bootstrap.bundle.min.js"></script>
   <script src="js/media-stream-player.min.js"></script>
-  <script src="js/video-geometry.js"></script>
   <style>
     #video-view { position:relative; }
     .hidden { display: none !important; }
@@ -714,7 +713,14 @@ function updateStatistics() {
 
 
 function PlayVideo(aspect, rotation) {
-  const { width, height, videoWidth, videoHeight } = getVideoGeometry(aspect, rotation);
+  let width=800, height=450, videoWidth=1280, videoHeight=720;
+  switch (aspect) {
+    case '4:3': width=800; height=600; videoWidth=800; videoHeight=600; break;
+    case '1:1': width=800; height=800; videoWidth=640; videoHeight=640; break;
+    case '16:10': width=800; height=500; videoWidth=800; videoHeight=500; break;
+    default: width=800; height=450; videoWidth=1280; videoHeight=720; break;
+  }
+  if(rotation===90||rotation===270){ let t=width;width=height;height=t; }
   CANVAS_SIZE={w:width, h:height};
   $("#video-view").css("width",width+"px").css("height",height+"px");
   $("#detection-canvas").attr("width",width).attr("height",height)

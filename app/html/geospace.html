@@ -10,7 +10,6 @@
   <script src="js/jquery-3.7.1.min.js"></script>
   <script src="js/bootstrap.bundle.min.js"></script>
   <script src="js/media-stream-player.min.js"></script>
-  <script src="js/video-geometry.js"></script>
   <script src="js/realtime.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/9.4.4/math.js"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -66,7 +65,7 @@
 								<input type="checkbox" id="pageToggle">
 								<span class="slider round"></span>
 							</label>
-							<span class="switch-label">Publish Geospace</span>
+							<span class="switch-label">Publish to MQTT</span>
 						</div>
 						<div id="connectionStatus" class="connection-status">
 							<span id="statusMessage">Connected</span>
@@ -163,7 +162,6 @@ var width = 800;
 var height = 450;
 var forcePublish = false;
 
-
 function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, function(ch) {
         return {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[ch];
@@ -219,10 +217,8 @@ async function loadAppConfig() {
 
 		// Initialize switch state from settings
 		const toggle = document.getElementById('pageToggle');
-		const content = document.getElementById('locationContent');
 
 		toggle.checked = App.settings.publish.geospace;
-		content.classList.toggle('hidden', !App.settings.publish.geospace);
 
 		toggle.addEventListener('change', async function() {
 			try {
@@ -241,8 +237,6 @@ async function loadAppConfig() {
                     }
                 });
 
-				// Show/hide content
-				content.classList.toggle('hidden', !this.checked);
 			} catch (error) {
 				console.error('Failed to update setting:', error);
 				// Revert the toggle if saving failed
@@ -251,14 +245,7 @@ async function loadAppConfig() {
 			}
 		});
         initializeVideo();
-		if( App.status.mqtt.connected ) {
-			ConnectRealtimeStream();
-		} else {
-			setTimeout(() => {
-				updateConnectionStatus('disconnected');
-				showToast("DataQ is not connected to a broker.  Please go to MQTT Settings","warning");
-			}, 100);
-		}
+		connectCameraFeed('geospace', onMessageArrived, updateConnectionStatus);
 		setupResizeHandler();
     } catch (error) {
         showToast("Application config load failed", "danger");
@@ -386,10 +373,23 @@ function initializeSavedMarkers() {
 }
 
 function initializeVideo() {
-	const geometry = getVideoGeometry(AppState.videoAspect, App.settings.scene.rotation);
-	width = geometry.width;
-	height = geometry.height;
-	const { videoWidth, videoHeight } = geometry;
+	width = 800;
+	height = 450;
+	var videoWidth = 1280;
+	var videoHeight = 720;
+
+	switch (App.device.aspect) {
+		case '4:3': width = 800; height = 600; videoWidth = 800; videoHeight = 600;break;
+		case '1:1': width = 800; height = 800; videoWidth = 640; videoHeight = 640;break;
+		case '16:10': width = 800; height = 500; videoWidth = 800; videoHeight = 500;break;
+		default: width = 800; height = 450; videoWidth = 1280; videoHeight = 720;break;
+	}
+
+	if( App.device.rotation === 90 || App.device.rotation === 270 ) {
+		var temp = width;
+		width = height;
+		height = temp;
+	}
 
 	$("#video-view").css("width", width + "px");
 	$("#video-view").css("height", height + "px");
@@ -994,8 +994,11 @@ function updateAllMarkerPositions() {
 }
 
 function getVideoDimensions(aspect) {
-    const { videoWidth, videoHeight } = getVideoGeometry(aspect);
-    return [videoWidth, videoHeight];
+    switch(aspect) {
+        case '4:3': return [800, 600];
+        case '1:1': return [640, 640];
+        default: return [1280, 720];
+    }
 }
 
 function transformVideoToGeo(x, y) {
@@ -1052,11 +1055,6 @@ function updateModeUI() {
     $('#' + AppState.currentMode + 'ModeBtn').addClass('active btn-primary');
 }
 
-// Camera event stream
-function ConnectRealtimeStream() {
-    connectCameraFeed('geospace', onMessageArrived, updateConnectionStatus);
-}
-
 function updateConnectionStatus(status) {
     const el = document.getElementById('connectionStatus');
     const msg = document.getElementById('statusMessage');
@@ -1076,12 +1074,6 @@ function updateConnectionStatus(status) {
             break;
     }
 }
-
-
-
-
-
-
 
 var detections = {};
 
@@ -1105,7 +1097,6 @@ function onMessageArrived(message) {
 	}
 
 	if( topic === "geospace" ) {
-		if( !App.settings.publish.geospace ) return;
 		if (detection.active ) {
 			if (AppState.trackers.has(detection.id)) {
 				const marker = AppState.trackers.get(detection.id);
