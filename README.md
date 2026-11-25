@@ -13,16 +13,23 @@
 >
 > Device Data Hub and AXIS OS 13 support are planned for 5.0.0.
 
-### Back up before upgrading
+### Upgrading to 4.0.0
+
+Download the precompiled 3.5.0 and 4.0.0 packages from the
+[DataQ ZIP](https://www.dropbox.com/scl/fi/03gzooytc2cakmrl7kh5r/DataQ.zip?rlkey=3zx1mhin5obw6aaqz0sv5a142&dl=1),
+then:
 
 1. Install DataQ 3.5.0 over the existing `DataQ` application.
-2. On **Advanced**, select **Download settings** and save
-   `DataQ_Settings_[SERIAL].json`. Separately back up passwords, certificates and
-   private keys; they are **not included** in the file.
-3. Remove `DataQ` 3.5.0, then install the lowercase `dataq` 4.0.0 package.
-4. On **Advanced**, select **Upload settings** and choose the saved file.
-   Re-enter secrets and restart DataQ. The upload replaces settings and can
-   reconnect MQTT.
+2. Under **Advanced**, click **Download settings** and save
+   `DataQ_Settings_[SERIAL].json`.
+3. Uninstall DataQ 3.5.0.
+4. Install DataQ 4.0.0 (`dataq`).
+5. Under **Advanced**, click **Upload settings** and select the saved file.
+   Restart DataQ afterward to apply all settings.
+6. Under **MQTT**, enter the broker password; it is not included in the backup.
+   Certificates and private keys are also excluded and must be restored separately.
+
+Uploading replaces settings and can reconnect MQTT.
 
 This version retains the VOD detection source and manifest schema 1.x.
 The default build uses Axis SDK 12.11.0, which updates the packaged manifest
