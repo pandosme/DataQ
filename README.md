@@ -15,14 +15,14 @@
 
 ### Back up before upgrading
 
-If you have the interim 3.4.0 backup-enabled build, install it as an update to
-the existing `DataQ` package. On **Advanced**, select **Download settings** and
-keep the JSON file safely. After installing 4.0.0, use **Upload settings** to
-restore application and non-secret MQTT settings. Upload replaces settings and
-can reconnect MQTT; restart DataQ afterward. Passwords, certificates, and
-private keys are **not included** and must be backed up and re-entered
-separately. Older versions without the backup controls require a separate manual
-backup of their settings.
+1. Install DataQ 3.5.0 over the existing `DataQ` application.
+2. On **Advanced**, select **Download settings** and save
+   `DataQ_Settings_[SERIAL].json`. Separately back up passwords, certificates and
+   private keys; they are **not included** in the file.
+3. Remove `DataQ` 3.5.0, then install the lowercase `dataq` 4.0.0 package.
+4. On **Advanced**, select **Upload settings** and choose the saved file.
+   Re-enter secrets and restart DataQ. The upload replaces settings and can
+   reconnect MQTT.
 
 This version retains the VOD detection source and manifest schema 1.x.
 The default build uses Axis SDK 12.11.0, which updates the packaged manifest
