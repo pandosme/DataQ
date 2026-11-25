@@ -9,7 +9,8 @@
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
     <script src="js/media-stream-player.min.js"></script>
-    <script src="js/paho-mqtt-min.js"></script>
+    <script src="js/realtime.js"></script>
+    <script src="js/settings-backup.js"></script>
     <script src="js/areaselect.js"></script>
 </head>
 
@@ -36,6 +37,16 @@
 
         <div id="page-content-wrapper" class="p-0">
             <div class="container-fluid">
+                <div class="card mt-3">
+                    <div class="card-header"><h5 class="card-title mb-0">Settings backup</h5></div>
+                    <div class="card-body">
+                        <p>Download application and MQTT settings before uninstalling. Passwords, certificates and private keys are not included; restore them separately.</p>
+                        <button type="button" class="btn btn-outline-primary" id="download-settings">Download settings</button>
+                        <label for="upload-settings" class="btn btn-outline-secondary mb-0">Upload settings</label>
+                        <input type="file" id="upload-settings" accept=".json,application/json" hidden>
+                        <p class="text-muted small mt-2 mb-0">Uploading replaces settings and may reconnect MQTT. Restart DataQ afterward.</p>
+                    </div>
+                </div>
                 <div class="col-12">
                     <!-- Main Card -->
                     <div class="card mt-3">
@@ -261,7 +272,6 @@
     </div>
 
 <script>
-let MQTT_Client = 0;
 let appData = null;
 let width = 800;
 let height = 450;
@@ -269,6 +279,25 @@ let paths = [];
 let areaSelector = null;
 
 $(document).ready(function() {
+    $('#download-settings').on('click', async function() {
+        try {
+            await downloadSettingsBackup();
+            showToast('Settings backup downloaded', 'info');
+        } catch (error) {
+            showToast('Backup failed: ' + error.message, 'danger');
+        }
+    });
+    $('#upload-settings').on('change', async function() {
+        const file = this.files[0];
+        this.value = '';
+        if (!file || !confirm('Replace current settings from this backup? MQTT may reconnect.')) return;
+        try {
+            await uploadSettingsBackup(file);
+            showToast('Settings restored. Restart DataQ to apply all changes.', 'warning');
+        } catch (error) {
+            showToast('Restore failed: ' + error.message, 'danger');
+        }
+    });
     $.ajax({
         type: "GET",
         url: 'app',
@@ -303,15 +332,7 @@ $(document).ready(function() {
             $('#scene-maxWidth').val(app.settings.scene.maxWidth || 800);
             $('#scene-maxHeight').val(app.settings.scene.maxHeight || 800);
 
-            // Connect to MQTT if available
-            if (app.status.mqtt.connected) {
-                ConnectWebSocketClient();
-            } else {
-                setTimeout(() => {
-                    updateConnectionStatus('disconnected');
-                    showToast("DataQ is not connected to a broker. Please go to MQTT Settings", "warning");
-                }, 100);
-            }
+            connectCameraFeed('paths', onMessageArrived, updateConnectionStatus);
 
             // Setup video
             PlayVideo(aspectRatio, app.settings.scene.rotation);
@@ -459,35 +480,6 @@ function saveStitchSettings() {
     });
 }
 
-function ConnectWebSocketClient() {
-    updateConnectionStatus('connecting');
-    const clientID = "WS-" + appData.manifest.acapPackageConf.setup.appName + "-" + appData.device.serial + "-" + Math.floor(Math.random() * 10000);
-    if (MQTT_Client) delete MQTT_Client;
-
-    var tls = appData.settings.tls;
-    if (location.protocol === 'https:') tls = true;
-    var port = tls ? appData.settings.WSS_Port : appData.settings.WS_Port;
-
-    MQTT_Client = new Paho.MQTT.Client(appData.mqtt.address, port, clientID);
-
-    MQTT_Client.onConnectionLost = onConnectionLost;
-    MQTT_Client.onMessageArrived = onMessageArrived;
-
-    var connectionOptions = {
-        useSSL: tls,
-        timeout: 3,
-        onSuccess: onConnect,
-        onFailure: onFailure
-    };
-
-    if (appData.mqtt.user && appData.mqtt.user.length)
-        connectionOptions.userName = appData.mqtt.user;
-    if (appData.mqtt.password && appData.mqtt.password.length)
-        connectionOptions.password = appData.mqtt.password;
-
-    MQTT_Client.connect(connectionOptions);
-}
-
 function updateConnectionStatus(status) {
     const el = document.getElementById('connectionStatus');
     const msg = document.getElementById('statusMessage');
@@ -505,28 +497,6 @@ function updateConnectionStatus(status) {
             el.classList.add('status-connecting');
             msg.textContent = status.charAt(0).toUpperCase() + status.slice(1);
             break;
-    }
-}
-
-function onConnect() {
-    updateConnectionStatus('connected');
-    var topic = appData.mqtt.preTopic + "/path/" + appData.device.serial;
-    MQTT_Client.subscribe(topic);
-}
-
-function onFailure(message) {
-    updateConnectionStatus('disconnected');
-    showToast(message.errorMessage + " Check WebSocket connection in MQTT Settings", "warning");
-}
-
-function onConnectionLost(responseObject) {
-    if (responseObject.errorCode !== 0) {
-        showToast(responseObject.errorMessage, "warning");
-        updateConnectionStatus('disconnected');
-        setTimeout(() => {
-            console.log("Attempting to reconnect...");
-            ConnectWebSocketClient();
-        }, 5000);
     }
 }
 

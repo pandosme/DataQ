@@ -1,5 +1,5 @@
-PROG1	= DataQ
-OBJS1	= main.c ACAP.c cJSON.c MQTT.c CERTS.c ObjectDetection.c VOD.c video_object_detection.pb-c.c protobuf-c.c  GeoSpace.c  Stitch.c\
+PROG1	= dataq
+OBJS1	= main.c ACAP.c cJSON.c MQTT.c CERTS.c ObjectDetection.c VOD.c video_object_detection.pb-c.c protobuf-c.c  GeoSpace.c  Stitch.c RealtimeStream.c OccupancyHistory.c\
         linmatrix/src/lm_log.c \
         linmatrix/src/lm_assert.c \
         linmatrix/src/lm_err.c \
@@ -24,7 +24,9 @@ CFLAGS += $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) pkg-config --cflags $(PKGS)
 LDLIBS += $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) pkg-config --libs $(PKGS))
 LDLIBS  += -s -lm -ldl -lpthread
 CFLAGS += -Ilinmatrix/inc
+CFLAGS += -I/opt/build/civetweb/include
 CFLAGS += -Wno-format-overflow
+LDLIBS += -L/opt/build/civetweb -lcivetweb
 
 all:	$(PROGS)
 

@@ -3,5 +3,8 @@ install.py
 deploy.py
 device_control.md
 devices.txt
+app/device.env
+device.env
+devices.env
 install.sh
 

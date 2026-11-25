@@ -87,6 +87,7 @@ typedef struct {
     double timestamp; // ms epoch
     double previousTimestamp; // ms epoch
     double birthTime; // ms epoch
+    double occupancyBirthTime; // ms epoch, unaffected by detection sleep
     int prev_cx, prev_cy;
 	double prev_angle;
 	int directions;
@@ -369,7 +370,7 @@ static cJSON* build_tracker_json(detection_cache_entry_t *entry, int timer, bool
     }
     const char* label = NiceName(entry->class_name);
     if (!label) { cJSON_Delete(obj); return NULL; }
-    if (ObjectDetection_Blacklisted(label)) { cJSON_Delete(obj); return NULL; }
+    if (entry->active && ObjectDetection_Blacklisted(label)) { cJSON_Delete(obj); return NULL; }
 
     cJSON_AddStringToObject(obj, "class", label);
     cJSON_AddNumberToObject(obj, "confidence", entry->confidence);
@@ -454,9 +455,31 @@ static cJSON* build_tracker_json(detection_cache_entry_t *entry, int timer, bool
     return obj;
 }
 
-static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list) {
+static void queue_tracker_update(GList **list, cJSON *tracker, int timer) {
+    if (!tracker)
+        return;
+    tracker_callback_data_t *data = malloc(sizeof(*data));
+    if (!data) {
+        LOG_WARN("%s: Failed to allocate tracker callback\n", __func__);
+        cJSON_Delete(tracker);
+        return;
+    }
+    data->payload = tracker;
+    data->timer = timer;
+    *list = g_list_prepend(*list, data);
+}
+
+static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list,
+                                    cJSON **occupancy_list) {
     cJSON *arr = cJSON_CreateArray();
-    if (!arr) return NULL;
+    *occupancy_list = cJSON_CreateArray();
+    if (!arr || !*occupancy_list) {
+        LOG_WARN("%s: Failed to allocate detection snapshots\n", __func__);
+        cJSON_Delete(arr);
+        cJSON_Delete(*occupancy_list);
+        *occupancy_list = NULL;
+        return NULL;
+    }
     GHashTableIter iter;
     gpointer key, value;
     g_hash_table_iter_init(&iter, cache);
@@ -465,7 +488,20 @@ static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list) {
         cJSON *obj = cJSON_CreateObject();
         if (!obj || !entry || !entry->id) continue;
         if (!entry->valid ) { cJSON_Delete(obj); continue; }
-        if( entry->active == true && entry->sleep) { cJSON_Delete(obj); continue; }
+        if (entry->active && config_max_idle && entry->idle_duration > config_max_idle)
+            entry->sleep = true;
+        if (!entry->active || entry->sleep) {
+            if (!entry->trackerSleep) {
+                bool should_publish = false;
+                cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
+                if (should_publish)
+                    queue_tracker_update(tracker_list, tracker_json, 0);
+            }
+        }
+        if (!entry->active) {
+            cJSON_Delete(obj);
+            continue;
+        }
         const char* label = NiceName(entry->class_name);
         if (!label) { cJSON_Delete(obj); continue; }
         if (ObjectDetection_Blacklisted(label)) { cJSON_Delete(obj); continue; }
@@ -484,26 +520,7 @@ static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list) {
         cJSON_AddNumberToObject(obj, "timestamp", entry->timestamp);
         cJSON_AddNumberToObject(obj, "idle", entry->idle_duration);
         cJSON_AddStringToObject(obj, "id", entry->id);
-        if( config_max_idle && entry->idle_duration > config_max_idle && entry->active ) {
-            cJSON_AddBoolToObject(obj, "active", 0);
-            entry->sleep = true;
-        } else {
-            cJSON_AddBoolToObject(obj, "active", entry->active);
-        }
-        if( entry->active == false ) {
-            // Collect tracker for callback later (outside mutex)
-            bool should_publish = false;
-            cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
-            if (should_publish && tracker_json) {
-                tracker_callback_data_t *cb_data = malloc(sizeof(tracker_callback_data_t));
-                if (cb_data) {
-                    cb_data->payload = cJSON_Duplicate(tracker_json, 1);
-                    cb_data->timer = 0;
-                    *tracker_list = g_list_prepend(*tracker_list, cb_data);
-                }
-                cJSON_Delete(tracker_json);
-            }
-        }
+        cJSON_AddBoolToObject(obj, "active", true);
         for (size_t a = 0; a < entry->num_attributes; ++a) {
             if (strlen(entry->attributes[a].name) && strlen(entry->attributes[a].value)) {
                 const char* aKey = entry->attributes[a].name;
@@ -553,7 +570,30 @@ static cJSON* build_detections_json(GHashTable *cache, GList **tracker_list) {
                 LOG_WARN("%s: Invalid attribute or value\n", __func__);
             }
         }
-        cJSON_AddItemToArray(arr, obj);
+        if (!entry->sleep) {
+            cJSON *visible = cJSON_Duplicate(obj, 1);
+            if (!visible) {
+                LOG_WARN("%s: Failed to duplicate detection\n", __func__);
+                cJSON_Delete(obj);
+                cJSON_Delete(arr);
+                cJSON_Delete(*occupancy_list);
+                *occupancy_list = NULL;
+                return NULL;
+            }
+            cJSON_AddItemToArray(arr, visible);
+        }
+        cJSON *occupancy_age = cJSON_GetObjectItem(obj, "age");
+        if (!occupancy_age || !cJSON_AddBoolToObject(obj, "moving", !entry->idle)) {
+            LOG_WARN("%s: Failed to add occupancy state\n", __func__);
+            cJSON_Delete(obj);
+            cJSON_Delete(arr);
+            cJSON_Delete(*occupancy_list);
+            *occupancy_list = NULL;
+            return NULL;
+        }
+        cJSON_SetNumberValue(occupancy_age,
+                             round(10.0 * ((entry->timestamp - entry->occupancyBirthTime) / 1000.0)) / 10.0);
+        cJSON_AddItemToArray(*occupancy_list, obj);
     }
     return arr;
 }
@@ -698,10 +738,32 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
             }
         }
         if (rw < 5 || rh < 5) valid = false;
-        if (ObjectDetection_Blacklisted(obj->class_name)) valid = false;
+        const char *class_name = obj->class_name;
+        for (size_t a = 0; obj->attributes && a < obj->num_attributes; ++a) {
+            if (obj->attributes[a].name && obj->attributes[a].value &&
+                strcmp(obj->attributes[a].name, "vehicle_type") == 0 &&
+                obj->attributes[a].value[0]) {
+                class_name = obj->attributes[a].value;
+                break;
+            }
+        }
+        if (ObjectDetection_Blacklisted(NiceName(class_name))) valid = false;
         if (rw < config_min_width || rh < config_min_height) valid = false;
         if (rw > config_max_width || rh > config_max_height) valid = false;
         detection_cache_entry_t *entry = (detection_cache_entry_t*)g_hash_table_lookup(detectionCache, obj->id);
+        if (!valid) {
+            if (entry) {
+                if (entry->valid && entry->active && !entry->trackerSleep) {
+                    entry->active = false;
+                    bool should_publish = false;
+                    cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
+                    if (should_publish)
+                        queue_tracker_update(&pending_tracker_callbacks, tracker_json, 0);
+                }
+                g_hash_table_remove(detectionCache, obj->id);
+            }
+            continue;
+        }
         if (!entry) {
             entry = calloc(1, sizeof(detection_cache_entry_t));
             if (!entry) {
@@ -728,6 +790,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
             entry->bx = cx;
             entry->by = cy;
             entry->birthTime = now;
+            entry->occupancyBirthTime = now;
             entry->timestamp = now;
             entry->previousTimestamp = now;
             entry->prev_cx = cx;
@@ -809,6 +872,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
                     entry->dx = 0;
                     entry->dy = 0;
                     entry->birthTime = now;
+                    entry->occupancyBirthTime = now;
                     entry->timestamp = now;
                     entry->previousTimestamp = now;
                     entry->prev_cx = cx;
@@ -919,6 +983,8 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
             }
             entry->attributes = clone_attributes(obj->attributes, obj->num_attributes, &entry->num_attributes);
             entry->active = obj->active;
+            strncpy(entry->class_name, obj->class_name, sizeof(entry->class_name) - 1);
+            entry->class_name[sizeof(entry->class_name) - 1] = '\0';
 			Adjust_For_VehicleType(entry);
             if (became_valid && entry->active) {
                 bool should_publish = false;
@@ -937,9 +1003,9 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
     }
 
     // Build detections JSON (this also collects more tracker callbacks)
-    cJSON *detections_json = build_detections_json(detectionCache, &pending_tracker_callbacks);
-    cJSON *detections_payload = detections_json ? cJSON_Duplicate(detections_json, 1) : NULL;
-    if (detections_json) cJSON_Delete(detections_json);
+    cJSON *occupancy_payload = NULL;
+    cJSON *detections_payload = build_detections_json(detectionCache, &pending_tracker_callbacks,
+                                                       &occupancy_payload);
 
     // Remove inactive objects
     g_hash_table_iter_init(&iter, detectionCache);
@@ -959,7 +1025,10 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
 
     // Now call callbacks WITHOUT holding the mutex
     if (detectionsCallback && detections_payload) {
-        detectionsCallback(detections_payload);
+        detectionsCallback(detections_payload, occupancy_payload);
+    } else {
+        cJSON_Delete(detections_payload);
+        cJSON_Delete(occupancy_payload);
     }
 
     for (GList *l = pending_tracker_callbacks; l != NULL; l = l->next) {
@@ -977,6 +1046,7 @@ void ObjectDetection_Reset() {
 
     GList *pending_tracker_callbacks = NULL;
     cJSON *detections_payload = NULL;
+    cJSON *occupancy_payload = NULL;
 
     if (detectionCache) {
         // Temporary hash table to hold valid objects for publishing
@@ -996,9 +1066,8 @@ void ObjectDetection_Reset() {
         }
 
         // Build detections for valid objects
-        cJSON *detections_json = build_detections_json(validCache, &pending_tracker_callbacks);
-        detections_payload = detections_json ? cJSON_Duplicate(detections_json, 1) : NULL;
-        if (detections_json) cJSON_Delete(detections_json);
+        detections_payload = build_detections_json(validCache, &pending_tracker_callbacks,
+                                                    &occupancy_payload);
 
         // Destroy the old cache
         g_hash_table_destroy(detectionCache);
@@ -1015,7 +1084,10 @@ void ObjectDetection_Reset() {
 
     // Now call callbacks WITHOUT holding the mutex
     if (detectionsCallback && detections_payload) {
-        detectionsCallback(detections_payload);
+        detectionsCallback(detections_payload, occupancy_payload);
+    } else {
+        cJSON_Delete(detections_payload);
+        cJSON_Delete(occupancy_payload);
     }
 
     for (GList *l = pending_tracker_callbacks; l != NULL; l = l->next) {

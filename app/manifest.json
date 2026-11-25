@@ -3,12 +3,12 @@
     "acapPackageConf": {
         "setup": {
             "friendlyName": "DataQ",
-            "appName": "DataQ",
-            "vendor": "Fred Juhlin",
+            "appName": "dataq",
+            "vendor": "fred@juhlin.me",
             "embeddedSdkVersion": "3.0",
             "vendorUrl": "https://pandosme.github.io",
             "runMode": "respawn",
-            "version": "3.4.0"
+            "version": "4.0.0"
         },
         "configuration": {
 			"settingPage": "index.html",
@@ -16,10 +16,18 @@
 				{"name": "app","access": "admin","type": "fastCgi"},
 				{"name": "settings","access": "admin","type": "fastCgi"},
 				{"name": "status","access": "admin","type": "fastCgi"},
+				{"name": "occupancyhistory","access": "admin","type": "fastCgi"},
 				{"name": "mqtt","access": "admin","type": "fastCgi"},
 				{"name": "certs","access": "admin","type": "fastCgi"},
 				{"name": "objectdetections","access": "admin","type": "fastCgi"},
 				{"name": "geospace","access": "admin","type": "fastCgi"}
+			],
+			"reverseProxy": [
+				{
+					"apiPath": "realtime",
+					"target": "http://localhost:39081/",
+					"access": "admin"
+				}
 			]
 		}
     },

@@ -9,7 +9,8 @@
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
     <script src="js/media-stream-player.min.js"></script>
-    <script src="js/paho-mqtt-min.js"></script>
+    <script src="js/realtime.js"></script>
+    <script src="js/occupancy-history.js"></script>
     <style>
         #area-canvas { cursor: default; }
         #area-canvas.draw-mode { cursor: crosshair; }
@@ -17,9 +18,11 @@
         .area-card { margin-bottom: 8px; }
         .area-card .card-header { padding: 5px 10px; }
         .draw-hint { font-size:0.82em; color:#555; background:#fffbe6; border:1px solid #ffe58f; border-radius:4px; padding:4px 8px; margin-top:4px; }
-        .counter-table td, .counter-table th { padding: 2px 8px; font-size:0.85em; }
         .area-name-input { background:transparent; border:none; font-weight:600; outline:none; width:130px; }
         .area-name-input:focus { background:#f0f4ff; border-bottom:1px solid #90b4ff; border-radius:0; }
+        .occupancy-value { display:inline-block; padding:.3rem .6rem; margin:.2rem .4rem .2rem 0; background:#f2f5f8; border-radius:.3rem; font-weight:600; }
+        #history-chart { display:block; width:100%; max-height:300px; }
+        #history-legend span { display:inline-block; margin-right:1rem; font-weight:600; }
     </style>
 </head>
 <body>
@@ -52,7 +55,7 @@
                                 <input type="checkbox" id="pageToggle">
                                 <span class="slider round"></span>
                             </label>
-                            <span class="switch-label">Publish Occupancy</span>
+                            <span class="switch-label">Publish to MQTT</span>
                         </div>
                         <div id="connectionStatus" class="connection-status">
                             <span id="statusMessage">Connected</span>
@@ -60,10 +63,24 @@
                     </div>
                     <div id="locationContent" class="location-content">
                         <div class="card-body p-2">
-                            <div class="row g-2 flex-nowrap align-items-start">
+                            <div class="card mb-3">
+                                <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                                    <strong>Reported occupancy</strong>
+                                    <label class="d-flex align-items-center gap-2 small" for="history-area">
+                                        Area <select id="history-area" class="form-select form-select-sm"></select>
+                                    </label>
+                                </div>
+                                <div class="card-body">
+                                    <div id="history-latest" aria-live="polite">Loading occupancy data...</div>
+                                    <div id="history-updated" class="small text-muted mb-2"></div>
+                                    <p class="small text-muted mb-0 mt-2">Values are reported counts: on-change counts include hold-down; periodic counts are interval averages. Reports are recorded even when MQTT publishing is off.</p>
+                                </div>
+                            </div>
+                            <h5>Area settings</h5>
+                            <div class="row g-2 align-items-start">
 
                                 <!-- ── Video + Canvas ── -->
-                                <div class="col-auto">
+                                <div class="col-12 col-xl-8">
                                     <div id="video-view" style="display:inline-block; position:relative;">
                                         <div id="video" style="width:100%; height:100%; position:absolute; top:0; left:0;"></div>
                                         <canvas id="area-canvas" width="1000" height="1000"
@@ -90,7 +107,7 @@
                                                             <label class="form-check-label small" for="count-stationary">Stationary</label>
                                                         </div>
                                                     </div>
-                                                    <div class="text-muted mt-1" style="font-size:.72rem">Which object states to include</div>
+                                                    <div class="text-muted mt-1" style="font-size:.72rem">Occupancy ignores the detection Max Idle setting</div>
                                                 </div>
 
                                                 <!-- Min age -->
@@ -165,7 +182,7 @@
                                 </div>
 
                                 <!-- ── Right panel ── -->
-                                <div class="col" style="min-width:290px; max-width:430px; overflow-y:auto; max-height:800px;">
+                                <div class="col-12 col-xl-4" style="max-width:430px; overflow-y:auto; max-height:800px;">
 
                                     <!-- Area management -->
                                     <div class="d-flex justify-content-between align-items-center mb-2">
@@ -179,6 +196,16 @@
 
                                 </div><!-- /right panel -->
                             </div><!-- /row -->
+                            <div class="card mt-3">
+                                <div class="card-header"><strong>Today's reported occupancy</strong></div>
+                                <div class="card-body">
+                                    <canvas id="history-chart" width="1000" height="280" role="img"
+                                            aria-label="Today's reported occupancy from 00:00 to 00:00, in local browser time"></canvas>
+                                    <div id="history-legend" class="small"></div>
+                                    <p class="small text-muted mb-0 mt-2">00:00 to 00:00 in local browser time. Future hours are left blank.</p>
+                                    <p id="history-notice" class="small text-muted mb-0"></p>
+                                </div>
+                            </div>
                         </div><!-- /card-body -->
                     </div><!-- /locationContent -->
                 </div>
@@ -194,11 +221,9 @@
 /* ─────────────────────────────────────────────────────────────────── */
 const AREA_COLORS = ['#e74c3c','#3498db','#2ecc71','#f39c12','#9b59b6','#1abc9c','#e67e22','#34495e'];
 
-let MQTT_Client  = 0;
 let app          = null;
 let videoW       = 800;
 let videoH       = 450;
-let forcePublish = false;
 
 /* Drawing */
 let drawMode     = false;
@@ -215,11 +240,7 @@ let dragLastX    = 0;
 let dragLastY    = 0;
 let isDragging   = false; /* true once pointer has moved since mousedown       */
 
-/* Live data */
-let liveDetections = [];
-const areaCounters  = {};    /* area.name → current counter object (all ever-seen labels) */
-const areaSeenLabels = {};   /* area.name → Set of labels ever counted ≥1 */
-let pollTimer       = null;
+let occupancyDashboard = null;
 
 /* ─────────────────────────────────────────────────────────────────── */
 /* Utilities                                                            */
@@ -344,13 +365,6 @@ function renderAreaList() {
 
     areas.forEach((area, idx) => {
         const color   = areaColor(idx);
-        const seen    = areaSeenLabels[area.name] || new Set();
-        const counter = areaCounters[area.name]   || {};
-        let rows = '';
-        for (const cls of seen)
-            rows += `<tr><td>${escapeHtml(cls)}</td><td><strong>${escapeHtml(counter[cls] ?? 0)}</strong></td></tr>`;
-        if (!rows) rows = '<tr><td colspan="2" class="text-muted small">—</td></tr>';
-
         const areaName = escapeHtml(area.name);
 
         container.insertAdjacentHTML('beforeend',
@@ -371,11 +385,6 @@ function renderAreaList() {
                                 data-area-id="${area.id}" title="Delete area">&#128465;</button>
                     </span>
                 </div>
-                <div class="card-body p-2">
-                    <table class="table table-sm counter-table mb-0">
-                        <tbody id="counter-tbody-${area.id}">${rows}</tbody>
-                    </table>
-                </div>
             </div>`);
     });
 
@@ -389,27 +398,6 @@ function renderAreaList() {
     });
 
     redrawCanvas();
-}
-
-function updateAreaCounterTable(areaId, areaName, counter) {
-    const tbody = document.getElementById('counter-tbody-' + areaId);
-    if (!tbody) return;
-
-    /* Track which labels have ever had a count ≥ 1 */
-    if (!areaSeenLabels[areaName]) areaSeenLabels[areaName] = new Set();
-    const seen = areaSeenLabels[areaName];
-    for (const [cls, val] of Object.entries(counter))
-        if (val >= 1) seen.add(cls);
-
-    /* Merge incoming counter into stored counter, preserving seen labels */
-    if (!areaCounters[areaName]) areaCounters[areaName] = {};
-    Object.assign(areaCounters[areaName], counter);
-
-    /* Only render rows for labels that have been seen at least once */
-    let html = '';
-    for (const cls of seen)
-        html += `<tr><td>${escapeHtml(cls)}</td><td><strong>${escapeHtml(areaCounters[areaName][cls] ?? 0)}</strong></td></tr>`;
-    tbody.innerHTML = html || '<tr><td colspan="2" class="text-muted small">—</td></tr>';
 }
 
 /* ─────────────────────────────────────────────────────────────────── */
@@ -504,38 +492,6 @@ function redrawCanvas() {
         });
     }
 
-    /* Live detection COG dots — use det.cx/cy (scene.cog-aware, same point used for PIP) */
-    ctx.font         = 'bold 26px Arial';
-    ctx.textAlign    = 'left';
-    ctx.textBaseline = 'middle';
-    liveDetections.forEach(det => {
-        if (typeof det !== 'object' || !det) return;
-        const cx = det.cx != null ? det.cx : (det.x + det.w / 2);
-        const cy = det.cy != null ? det.cy : (det.y + det.h / 2);
-
-        /* Yellow filled circle */
-        ctx.beginPath();
-        ctx.arc(cx, cy, 10, 0, Math.PI * 2);
-        ctx.fillStyle   = '#FFE000';
-        ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-        ctx.lineWidth   = 2;
-        ctx.fill();
-        ctx.stroke();
-
-        /* Label to the right */
-        let text = det.class || 'Unknown';
-        if (det.age !== undefined) {
-            let age = det.age.toFixed(1) + 's';
-            if (det.age > 3600)    age = Math.floor(det.age / 3600) + 'h';
-            else if (det.age > 60) age = Math.floor(det.age / 60)   + 'm';
-            text += ' ' + age;
-        }
-        /* Thin shadow for readability on any background */
-        ctx.fillStyle    = 'rgba(0,0,0,0.6)';
-        ctx.fillText(text, cx + 16, cy + 2);
-        ctx.fillStyle    = '#FFE000';
-        ctx.fillText(text, cx + 15, cy + 1);
-    });
 }
 
 /* ─────────────────────────────────────────────────────────────────── */
@@ -641,47 +597,18 @@ function saveOccupancySettings(callback) {
     $.ajax({
         type: 'POST', url: 'settings', contentType: 'application/json',
         data: JSON.stringify({ occupancy: occ }),
-        success: () => { showToast('Settings saved', 'info'); if (callback) callback(); },
+        success: () => {
+            showToast('Settings saved', 'info');
+            if (occupancyDashboard) occupancyDashboard.render();
+            if (callback) callback();
+        },
         error:   () => showToast('Failed to save settings', 'danger')
     });
 }
 
 /* ─────────────────────────────────────────────────────────────────── */
-/* Status polling (counter display without MQTT subscription)          */
+/* Realtime reports                                                    */
 /* ─────────────────────────────────────────────────────────────────── */
-function startPolling() {
-    if (pollTimer) return;
-    pollTimer = setInterval(() => {
-        $.getJSON('status', data => {
-            const occStatus = (data && data.occupancy) ? data.occupancy : {};
-            (app.settings.occupancy.areas || []).forEach(area => {
-                const entry = occStatus['area_' + area.id];
-                if (entry && entry.counter)
-                    updateAreaCounterTable(area.id, area.name, entry.counter);
-            });
-        });
-    }, 2000);
-}
-
-/* ─────────────────────────────────────────────────────────────────── */
-/* MQTT                                                                 */
-/* ─────────────────────────────────────────────────────────────────── */
-function ConnectWebSocketClient() {
-    updateConnectionStatus('connecting');
-    const clientID = 'WS-' + app.manifest.acapPackageConf.setup.appName + '-' +
-                     app.device.serial + '-' + Math.floor(Math.random() * 10000);
-    if (MQTT_Client) { try { MQTT_Client.disconnect(); } catch(e) {} }
-    const tls  = app.settings.tls || location.protocol === 'https:';
-    const port = tls ? app.settings.WSS_Port : app.settings.WS_Port;
-    MQTT_Client = new Paho.MQTT.Client(app.mqtt.address, port, clientID);
-    MQTT_Client.onConnectionLost = onConnectionLost;
-    MQTT_Client.onMessageArrived = onMessageArrived;
-    const opts = { useSSL: tls, timeout: 3, onSuccess: onConnect, onFailure: onFailure };
-    if (app.mqtt.user     && app.mqtt.user.length)     opts.userName = app.mqtt.user;
-    if (app.mqtt.password && app.mqtt.password.length) opts.password = app.mqtt.password;
-    MQTT_Client.connect(opts);
-}
-
 function updateConnectionStatus(status) {
     const el = document.getElementById('connectionStatus');
     const msg = document.getElementById('statusMessage');
@@ -694,47 +621,10 @@ function updateConnectionStatus(status) {
     }
 }
 
-function onConnect() {
-    updateConnectionStatus('connected');
-    const pre = app.mqtt.preTopic, ser = app.device.serial;
-    MQTT_Client.subscribe(pre + '/detections/' + ser);
-    MQTT_Client.subscribe(pre + '/occupancy/' + ser);
-    MQTT_Client.subscribe(pre + '/occupancy/' + ser + '/#');
-}
-
-function onFailure(message) {
-    updateConnectionStatus('disconnected');
-    showToast(message.errorMessage + ' — check WebSocket settings', 'warning');
-}
-
-function onConnectionLost(responseObject) {
-    if (responseObject.errorCode !== 0) {
-        showToast(responseObject.errorMessage, 'warning');
-        updateConnectionStatus('disconnected');
-        setTimeout(() => ConnectWebSocketClient(), 5000);
-    }
-}
-
 function onMessageArrived(message) {
-    const parts   = message.topic.split('/');
-    const section = parts[1];
     let payload;
     try { payload = JSON.parse(message.payloadString); } catch(e) { return; }
-    if (!payload) return;
-
-    if (section === 'detections') {
-        liveDetections = payload.list || [];
-        redrawCanvas();
-        return;
-    }
-    if (section === 'occupancy' && payload.occupancy) {
-        if (payload.area) {
-            /* Per-area topic */
-            const area = (app.settings.occupancy.areas || []).find(a => a.name === payload.area);
-            if (area) updateAreaCounterTable(area.id, payload.area, payload.occupancy);
-        }
-        /* Whole-frame fallback ignored (no area list shown in that mode) */
-    }
+    if (payload && payload.occupancy && occupancyDashboard) occupancyDashboard.schedule();
 }
 
 /* ─────────────────────────────────────────────────────────────────── */
@@ -750,7 +640,7 @@ function PlayVideo(aspect, rotation) {
         default:      videoW = 800; videoH = 450; vW = 1280; vH = 720; break;
     }
     if (rotation === 90 || rotation === 270) { const t = videoW; videoW = videoH; videoH = t; }
-    $('#video-view').css({ width: videoW + 'px', height: videoH + 'px' });
+    $('#video-view').css({ width: '100%', height: 'auto', maxWidth: videoW + 'px', aspectRatio: videoW + ' / ' + videoH });
     const secure = location.protocol === 'https:' ? ' secure' : '';
     const player = '<media-stream-player hostname="' + window.location.hostname + '"'
         + ' format="RTP_H264" compression="40" audio="0"'
@@ -771,9 +661,7 @@ $(document).ready(function() {
             $('.sidebar-heading').text(app.manifest.acapPackageConf.setup.friendlyName);
 
             const toggle  = document.getElementById('pageToggle');
-            const content = document.getElementById('locationContent');
             toggle.checked = app.settings.publish.occupancy;
-            content.classList.toggle('hidden', !app.settings.publish.occupancy);
 
             toggle.addEventListener('change', function() {
                 app.settings.publish.occupancy = this.checked;
@@ -782,7 +670,6 @@ $(document).ready(function() {
                     data: JSON.stringify({ publish: app.settings.publish }),
                     error: () => showToast('Failed saving settings', 'danger')
                 });
-                content.classList.toggle('hidden', !this.checked);
             });
 
             /* Populate threshold controls */
@@ -805,16 +692,6 @@ $(document).ready(function() {
                 clearTimeout(_thresholdTimer);
                 _thresholdTimer = setTimeout(() => saveOccupancySettings(), 600);
             });
-
-            /* Enable detections temporarily for canvas overlay if needed */
-            if (app.settings.publish.detections === false) {
-                forcePublish = true;
-                app.settings.publish.detections = true;
-                $.ajax({
-                    type: 'POST', url: 'settings', contentType: 'application/json',
-                    data: JSON.stringify({ publish: app.settings.publish })
-                });
-            }
 
             renderAreaList();
             PlayVideo(app.device.aspect || '16:9', app.settings.scene.rotation);
@@ -963,16 +840,8 @@ $(document).ready(function() {
             document.getElementById('btn-add-area').addEventListener('click', startDrawMode);
             document.getElementById('btn-cancel-draw').addEventListener('click', cancelDrawMode);
 
-            if (app.status.mqtt && app.status.mqtt.connected) {
-                ConnectWebSocketClient();
-            } else {
-                setTimeout(() => {
-                    updateConnectionStatus('disconnected');
-                    showToast('DataQ is not connected to a broker. Go to MQTT Settings.', 'warning');
-                }, 100);
-            }
-
-            startPolling();
+            occupancyDashboard = createOccupancyDashboard(() => app.settings.occupancy.areas || []);
+            connectCameraFeed('occupancy', onMessageArrived, updateConnectionStatus);
         },
         error: function() {
             showToast('The application is not running', 'danger');
@@ -981,15 +850,6 @@ $(document).ready(function() {
     });
 });
 
-window.addEventListener('beforeunload', function(event) {
-    if (forcePublish) {
-        app.settings.publish.detections = false;
-        navigator.sendBeacon('settings',
-            new Blob([JSON.stringify({ publish: app.settings.publish })],
-                     { type: 'application/json' }));
-    }
-    event.returnValue = '';
-});
 </script>
 </body>
 </html>

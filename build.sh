@@ -1,4 +1,6 @@
 #!/bin/sh
+set -eu
+
 docker build --progress=plain --no-cache --build-arg ARCH=aarch64 --tag dataq .
 docker cp $(docker create dataq):/opt/app ./build
 mv build/*.eap .

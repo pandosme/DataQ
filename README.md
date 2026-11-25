@@ -1,5 +1,35 @@
 # DataQ
 
+> **Breaking change in 4.0.0:** The application package is renamed
+> from `DataQ` to `dataq`. This is **not an in-place upgrade**. Before removing
+> the old application, back up your settings and MQTT configuration; then install
+> `dataq` and restore the required configuration. Installation may fail while
+> the old `DataQ` package is present.
+>
+> The application URL changes from `/local/DataQ/` to `/local/dataq/`, the
+> installation directory and Axis event identity change to `dataq`, and the
+> default MQTT client ID changes to `dataq-<serial>`. Update integrations and
+> broker rules as needed; the default MQTT topic prefix remains `dataq`.
+>
+> Device Data Hub and AXIS OS 13 support are planned for 5.0.0.
+
+### Back up before upgrading
+
+If you have the interim 3.4.0 backup-enabled build, install it as an update to
+the existing `DataQ` package. On **Advanced**, select **Download settings** and
+keep the JSON file safely. After installing 4.0.0, use **Upload settings** to
+restore application and non-secret MQTT settings. Upload replaces settings and
+can reconnect MQTT; restart DataQ afterward. Passwords, certificates, and
+private keys are **not included** and must be backed up and re-entered
+separately. Older versions without the backup controls require a separate manual
+backup of their settings.
+
+This version retains the VOD detection source and manifest schema 1.x.
+The default build uses Axis SDK 12.11.0, which updates the packaged manifest
+to schema 1.11.0 and accepts vendor strings containing `@` and `.`.
+Signing through Axis's non-TIP signing service requires schema 2.x and is
+therefore not supported for this build.
+
 DataQ is an MQTT client for Axis cameras that enables custom data-driven solutions when standard camera data and formats are insufficient. It processes, filters, and transforms camera analytics before MQTT publishing to optimize resource usage.
 DataQ makes integration and solution development easier by publishing purpose-built data structures for each use case, reducing bandwidth and adding pre-calculated properties such as age, distance, direction, speed, and idle time.
 
@@ -14,7 +44,7 @@ DataQ makes integration and solution development easier by publishing purpose-bu
 - Resource-efficient publishing
 - Optimized data transformation
 - Real-time analytics processing
-- WYSIWYG. All video overlays are generated from data published on MQTT.
+- Live video overlays use the camera's direct, admin-protected data feed.
 
 **Data Filters**
 - Data type publish
@@ -39,7 +69,7 @@ DataQ makes integration and solution development easier by publishing purpose-bu
 - Axis Radar D2110 or D2210
 
 **Both**
-- MQTT Broker with WebSocket support
+- MQTT broker (optional, for publishing data to external consumers)
 - MQTT client for data consumption
 
 ***
@@ -73,8 +103,13 @@ Event-based triggers for actions, offering streamlined MQTT message publishing c
 - Classification data
 - High data throughput
 
-The Detections page controls detection publishing, detection settings, label filtering, and scene filters. Disabling **Publish Detections** stops the detections MQTT stream and hides the live video/AOI/exclusion-zone editor, while **Detection Settings** and **Label Filter** remain available for configuration.
-The live overlay subscribes to the detections topic over MQTT WebSocket (WSS when the page uses HTTPS). Enable detection publishing and configure a broker with WebSocket support in MQTT Settings. Inactive detections are not drawn.
+The Detections page controls MQTT publishing, detection settings, label filtering, and scene filters. Disabling **Publish to MQTT** stops external detections messages but leaves the local live overlay and AOI/exclusion-zone editor available. **Detection Settings** and **Label Filter** also remain available.
+The live overlay receives data through the camera's admin-protected, same-origin Server-Sent Events feed. The browser does not connect to MQTT, and visualization continues when the broker is disconnected. MQTT publish settings remain available for external consumers. Inactive detections are not drawn.
+
+Detection filters apply continuously to both MQTT output and live visualization.
+When an accepted object becomes filtered, its tracker sends an inactive update
+using its last accepted state so consumers can remove it. If it becomes eligible
+again, it starts a new track.
 
 **Detection Scene Filters**
 - **Area of Interest** — one polygon where detections are accepted. Leave it empty to use the full frame; use **Clear** to remove the current AOI.
@@ -87,6 +122,13 @@ The live overlay subscribes to the detections topic over MQTT WebSocket (WSS whe
 - Optimized bandwidth usage
 
 **Path Data**
+- Completed paths are published only when they contain at least 3 sampled
+  positions and their net displacement `sqrt(dx² + dy²)` is at least 150 units
+  (15% of the 0–1000 coordinate view). Exactly 150 is accepted. This filter is
+  applied after stitching and also excludes rejected paths from browser
+  visualization and recent-path data; it does not use cumulative travel distance.
+- Published path `distance` is rounded to the nearest integer, including for
+  stitched paths.
 - Ideal for post-processing applications
   - Flow heatmaps
   - Dwell analysis
@@ -99,6 +141,28 @@ The live overlay subscribes to the detections topic over MQTT WebSocket (WSS whe
   - Queue management
   - Loitering detection
   - Space utilisation
+
+  Occupancy counts apply the detection filters, but ignore the detection Max Idle
+  setting in both publish modes. When motion exceeds the existing movement
+  threshold, an object immediately stops contributing to a stationary-only raw
+  count. On-change hold-down and periodic averaging still control when and how
+  changes are published. Objects remain eligible only while the camera reports
+  them as active. Occupancy age is independent of the detection age reset after
+  Max Idle.
+
+  The Occupancy page separates reported data from area configuration:
+  - The latest reported counts and their timestamp appear at the top, with an
+    area selector that also supports the whole-scene fallback.
+  - Video is used for defining and editing areas, without detection overlays.
+  - A per-label graph at the bottom shows today's reported values, from 00:00
+    to the next 00:00 in local browser time. Future hours remain blank.
+  - The values follow the configured reporting mode: held counts for on-change
+    mode, or interval averages for periodic mode, rather than raw detections.
+
+  History is collected in camera memory even while the page is closed or MQTT
+  publishing is disabled, and is lost when the application restarts. It retains
+  every report for up to 24 hours, with a shared limit of 8,192 reports across
+  areas. The page warns when that limit shortens the available history.
 
   Occupancy supports up to 8 configurable polygon areas. Each area publishes its own counter independently.
 
@@ -154,14 +218,25 @@ and firmware.
 
 Run the initialization regression test with
 `node --test scripts/test_detection_labels.js` (Node.js 18+ and a C compiler).
-Run the WebSocket overlay tests with `node --test scripts/test_overlay.js`.
+Run the overlay tests with `node --test scripts/test_overlay.js` and the realtime feed tests with `node --test scripts/test_realtime_stream.js`.
+Run the occupancy mode tests with `node --test scripts/test_occupancy.js`.
+Run the path publishing tests with `node --test scripts/test_path_publishing.js`.
+Run the dashboard test with `node --test scripts/test_occupancy_dashboard.js`
+and the in-memory history test with:
+
+```sh
+cc -std=c99 -Wall -Wextra -Werror scripts/test_occupancy_history.c \
+  app/OccupancyHistory.c app/cJSON.c -lpthread -lm -o /tmp/dataq-occupancy-history-test
+/tmp/dataq-occupancy-history-test
+```
+
 For the detection-processing tests, install the GLib and FastCGI development
 headers and run:
 
 ```sh
 cc -std=gnu11 -ffunction-sections -fdata-sections $(pkg-config --cflags glib-2.0) \
   scripts/test_detection_processing.c app/cJSON.c -Wl,--gc-sections \
-  $(pkg-config --libs glib-2.0) -lm -o /tmp/dataq-detection-test
+  $(pkg-config --libs glib-2.0) -lfcgi -lm -o /tmp/dataq-detection-test
 /tmp/dataq-detection-test
 ```
 
@@ -316,18 +391,9 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 
 ## MQTT Configuration
 
-### Broker Setup Options
-- [Mosquitto](https://mosquitto.org/)  
-  Add the following to your mosquitto.conf
-  ```
-  listener 1884
-  protocol websockets
-  ```
-- [Node-RED AEDES](https://flows.nodered.org/node/node-red-contrib-aedes)  
-  Bind WS port 1884 in the AEDES settings
-
 ### Requirements
-- WebSocket support for data visualization in the user interface
+- MQTT broker configuration is only required when publishing data to external consumers.
+  Browser visualization does not require MQTT or a WebSocket-enabled broker.
 
 
 > **Note**: This ACAP deprecates and replaces SIMQTT, ObjectTracker, ObjectPath and Occupancy  
@@ -337,12 +403,29 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 
 ## History
 
-### 3.4.0
+### 4.0.0
 
-- Retains the VOD camera detection source and the 3.3.1 package identity; Device Data Hub is not used.
-- Ports the 4.0.0 inactive-overlay filter, label-filter preservation, tracker lifecycle fixes, and missing maximum-height default.
+- Renames the package to `dataq`; see the breaking-change notice above. The reason is for preparing for OS13 that does not allow names including capitol letters.
+- Streams live visualizations directly to the browser using SSE, independently of MQTT.
+- Adds settings download and upload on the Advanced page.
+- Includes the inactive-overlay filter, label-filter preservation, tracker lifecycle fixes, and missing maximum-height default.
 - Detection and tracker confidence now retain the highest observed score; their distance is rounded to a whole percent.
 - Detection settings remain visible beside a responsive video view, and the label filter uses a fixed list independent of VOD metadata.
+- Applies confidence, class, area, exclusion-zone and size filters continuously;
+  filtered objects are removed from detections and visualizations, with a final
+  inactive tracker update using the last accepted state.
+- Occupancy ignores Detections Max Idle in both reporting modes, preserves its
+  own object age, and excludes moving objects from stationary-only raw counts.
+  Existing movement thresholds, hold-down and periodic averaging are retained.
+- Separates Occupancy monitoring from area editing: latest reported values and
+  timestamps at the top, video without detection overlays for area settings,
+  and today's graph at the bottom with a fixed 00:00–00:00 browser-local axis.
+- Adds in-memory occupancy report history for up to 24 hours and 8,192 reports,
+  independent of MQTT publishing and browser connections; history clears on
+  application restart.
+- Stops the build script on errors instead of continuing to package extraction.
+- Filters completed paths after stitching: requires at least 3 sampled positions
+  and net displacement of at least 150 coordinate units (15% of the view).
 
 ### 3.3.1 Oct 18, 2026
 

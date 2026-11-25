@@ -21,6 +21,7 @@ typedef struct MQTTPersistence_afterRead MQTTPersistence_afterRead;
 #include "MQTT.h"
 #include "MQTTAsync.h"
 #include "CERTS.h"
+#include "RealtimeStream.h"
 
 #define LOG(fmt, ...) syslog(LOG_INFO, fmt, ##__VA_ARGS__); printf(fmt, ##__VA_ARGS__)
 #define LOG_WARN(fmt, ...) syslog(LOG_WARNING, fmt, ##__VA_ARGS__); printf(fmt, ##__VA_ARGS__)
@@ -335,32 +336,33 @@ MQTT_Disconnect() {
     return (mqtt.disconnect(mqtt_client, &disc_opts) == MQTTASYNC_SUCCESS);
 }
 
+static void MQTT_Full_Topic(const char *topic, char *fullTopic, size_t size) {
+    cJSON *preTopicItem = MQTTSettings
+        ? cJSON_GetObjectItem(MQTTSettings, "preTopic")
+        : NULL;
+    const char *preTopic = cJSON_IsString(preTopicItem)
+        ? preTopicItem->valuestring
+        : NULL;
+    int length = preTopic && preTopic[0]
+        ? snprintf(fullTopic, size, "%s/%s", preTopic, topic)
+        : snprintf(fullTopic, size, "%s", topic);
+    if (length < 0 || (size_t)length >= size)
+        LOG_WARN("%s: Topic too long (truncated)\n", __func__);
+}
+
 int
 MQTT_Publish(const char *topic, const char *payload, int qos, int retained) {
 //    LOG_TRACE("%s:\n",__func__);
-    if (!mqtt_client || !mqtt.isConnected(mqtt_client)) {
-        return 0;
-    }
-
     if (!topic || !payload) {
         LOG_WARN("%s: Invalid parameters\n", __func__);
         return 0;
     }
 
-    char *preTopic = cJSON_GetObjectItem(MQTTSettings, "preTopic") ?
-                     cJSON_GetObjectItem(MQTTSettings, "preTopic")->valuestring : NULL;
     char fullTopic[256];
+    MQTT_Full_Topic(topic, fullTopic, sizeof(fullTopic));
 
-    if (preTopic && strlen(preTopic) > 0) {
-        int result = snprintf(fullTopic, sizeof(fullTopic), "%s/%s", preTopic, topic);
-        if (result >= sizeof(fullTopic)) {
-            LOG_WARN("%s: Topic too long (truncated)\n", __func__);
-            // Continue anyway - topic will be truncated but still valid
-        }
-    } else {
-        strncpy(fullTopic, topic, sizeof(fullTopic) - 1);
-        fullTopic[sizeof(fullTopic) - 1] = '\0';
-    }
+    if (!mqtt_client || !mqtt.isConnected(mqtt_client))
+        return 0;
 
 //    LOG_TRACE("%s: %s %s\n",__func__,fullTopic,payload);
 
@@ -380,15 +382,10 @@ MQTT_Publish(const char *topic, const char *payload, int qos, int retained) {
     return (rc == MQTTASYNC_SUCCESS);
 }
 
-int
-MQTT_Publish_JSON(const char *topic, cJSON *payload, int qos, int retained) {
-
-    if (!mqtt_client || !mqtt.isConnected(mqtt_client)) {
-        return 0;
-    }
-
-    if (!payload) {
-        LOG_WARN("%s: %s NULL payload\n", __func__, topic);
+static int MQTT_Publish_JSON_Internal(const char *topic, cJSON *payload,
+                                      int qos, int retained, int publish_to_mqtt) {
+    if (!topic || !payload) {
+        LOG_WARN("%s: Invalid parameters\n", __func__);
         return 0;
     }
 
@@ -398,7 +395,9 @@ MQTT_Publish_JSON(const char *topic, cJSON *payload, int qos, int retained) {
         return 0;
     }
 
-    cJSON* additional = cJSON_GetObjectItem(MQTTSettings, "payload");
+    cJSON* additional = MQTTSettings
+        ? cJSON_GetObjectItem(MQTTSettings, "payload")
+        : NULL;
     if(additional) {
         // Fixed: Proper NULL checking
         cJSON* name_item = cJSON_GetObjectItem(additional, "name");
@@ -421,7 +420,11 @@ MQTT_Publish_JSON(const char *topic, cJSON *payload, int qos, int retained) {
     int result = 0;
 
     if (json) {
-        result = MQTT_Publish(topic, json, qos, retained);
+        char fullTopic[256];
+        MQTT_Full_Topic(topic, fullTopic, sizeof(fullTopic));
+        RealtimeStream_Publish(fullTopic, json);
+        if (publish_to_mqtt)
+            result = MQTT_Publish(topic, json, qos, retained);
         free(json);
     } else {
         LOG_WARN("%s: Failed to serialize JSON\n", __func__);
@@ -429,6 +432,16 @@ MQTT_Publish_JSON(const char *topic, cJSON *payload, int qos, int retained) {
 
     cJSON_Delete(publish);
     return result;
+}
+
+int
+MQTT_Publish_JSON(const char *topic, cJSON *payload, int qos, int retained) {
+    return MQTT_Publish_JSON_Internal(topic, payload, qos, retained, 1);
+}
+
+void
+MQTT_Publish_JSON_StreamOnly(const char *topic, cJSON *payload) {
+    MQTT_Publish_JSON_Internal(topic, payload, 0, 0, 0);
 }
 
 int
@@ -822,8 +835,12 @@ MQTT_HTTP_callback(const ACAP_HTTP_Response response, const ACAP_HTTP_Request re
             item = item->next;
         }
 
-        ACAP_FILE_Write("localdata/mqtt.json", MQTTSettings);
-        ACAP_HTTP_Respond_Text(response, "Payload updated");
+        if (!ACAP_FILE_Write("localdata/mqtt.json", MQTTSettings)) {
+            LOG_WARN("%s: Failed to save MQTT payload settings\n", __func__);
+            ACAP_HTTP_Respond_Error(response, 500, "Failed to save MQTT payload settings");
+        } else {
+            ACAP_HTTP_Respond_Text(response, "Payload updated");
+        }
         cJSON_Delete(new_settings);
         pthread_mutex_unlock(&config_mutex);
         return;

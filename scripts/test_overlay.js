@@ -13,47 +13,54 @@ function section(start, end) {
     return html.slice(first, last);
 }
 
-test('MQTT WebSocket overlay subscribes and hides inactive objects', () => {
+test('SSE detection feed draws active objects and hides inactive objects', () => {
     const drawn = [];
-    let client;
     const context = {
-        app: { device: { serial: '123' }, mqtt: { address: 'broker', preTopic: 'dataq' },
-            settings: { tls: false, WS_Port: 1884, WSS_Port: 443 } },
-        location: { protocol: 'https:' },
-        MQTT_Client: null,
-        updateConnectionStatus() {},
-        onConnectionLost() {},
-        onFailure() {},
         polyEditor: { redraw(draw) { draw({
             beginPath() {}, stroke() {},
             rect(x) { drawn.push(x); },
             fillText() {}
         }); } },
-        Paho: { MQTT: { Client: function (host, port) {
-            client = this;
-            this.host = host;
-            this.port = port;
-            this.connect = opts => { this.options = opts; };
-            this.subscribe = topic => { this.topic = topic; };
-        } } }
     };
     vm.createContext(context);
-    vm.runInContext(section('var latestDetections = [];', '/* ── MQTT'), context);
-    vm.runInContext(section('function ConnectWebSocketClient()', 'function onFailure('), context);
-    context.ConnectWebSocketClient();
-    assert.equal(client.host, 'broker');
-    assert.equal(client.port, 443);
-    assert.equal(client.options.useSSL, true);
-    client.options.onSuccess();
-    assert.equal(client.topic, 'dataq/detections/123');
-    client.onMessageArrived({ payloadString: JSON.stringify({ list: [
+    vm.runInContext(section('var latestDetections = [];', '/* ── Video'), context);
+    context.onMessageArrived({ payloadString: JSON.stringify({ list: [
         { x: 1, active: true }, { x: 2, active: false },
         { x: 3, active: 0 }, { x: 4, active: 'false' },
         { x: 5, active: '0' }, null, { x: 6 }
     ] }) });
     assert.deepEqual(drawn, [1, 6]);
-    client.onMessageArrived({ payloadString: '{"list":{}}' });
+    context.onMessageArrived({ payloadString: '{"list":{}}' });
     assert.equal(context.latestDetections.length, 0);
+});
+
+test('occupancy updates reported data without drawing detection overlays', () => {
+    const occupancy = fs.readFileSync(path.join(__dirname, '../app/html/occupancy.html'), 'utf8');
+    const first = occupancy.indexOf('function onMessageArrived(message)');
+    const last = occupancy.indexOf('/* ─────────────────────────────────────────────────────────────────── */', first);
+    assert(first >= 0 && last > first);
+    assert.doesNotMatch(occupancy, /liveDetections/);
+    let updates = 0;
+    const context = {
+        occupancyDashboard: { schedule() { updates++; } }
+    };
+    vm.createContext(context);
+    vm.runInContext(occupancy.slice(first, last), context);
+    context.onMessageArrived({
+        topic: 'custom/nested/occupancy-objects/serial',
+        payloadString: JSON.stringify({ list: [{ id: 'parked', idle: 120 }] })
+    });
+    assert.equal(updates, 0);
+    context.onMessageArrived({
+        topic: 'custom/nested/detections/serial',
+        payloadString: JSON.stringify({ list: [] })
+    });
+    assert.equal(updates, 0);
+    context.onMessageArrived({
+        topic: 'custom/nested/occupancy/serial/Parking',
+        payloadString: JSON.stringify({ area: 'Parking', occupancy: { Car: 1 } })
+    });
+    assert.equal(updates, 1);
 });
 
 test('label changes preserve excluded labels not present in the VOD inventory', () => {
