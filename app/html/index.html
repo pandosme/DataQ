@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title></title>
+    <link rel="stylesheet" href="css/bootstrap.min.css">
+    <link rel="stylesheet" href="css/app.css">
+    <script src="js/jquery-3.7.1.min.js"></script>
+    <script src="js/bootstrap.bundle.min.js"></script>
+    <script src="js/realtime.js"></script>
+</head>
+<body>
+<div class="d-flex" id="wrapper">
+	        <div class="bg-light border-right" id="sidebar-wrapper">
+        <div class="sidebar-heading">&nbsp;</div>
+        <div class="list-group list-group-flush">
+            <a href="index.html" class="list-group-item list-group-item-action active">Overview</a>
+            <a href="events.html" class="list-group-item list-group-item-action">Events</a>
+            <a href="detections.html" class="list-group-item list-group-item-action">Detections</a>
+            <a href="trackers.html" class="list-group-item list-group-item-action">Trackers</a>
+            <a href="paths.html" class="list-group-item list-group-item-action">Paths</a>
+            <a href="occupancy.html" class="list-group-item list-group-item-action">Occupancy</a>
+            <a href="anomaly.html" class="list-group-item list-group-item-action">Anomaly</a>
+            <a href="geospace.html" class="list-group-item list-group-item-action">Geospace</a>
+            <hr class="sidebar-divider">
+            <a href="mqtt.html" class="list-group-item list-group-item-action">MQTT Settings</a>
+            <a href="advanced.html" class="list-group-item list-group-item-action">Advanced</a>
+            <a href="about.html" class="list-group-item list-group-item-action">About</a>
+        </div>
+    </div>
+
+	<div id="page-content-wrapper" class="p-0">
+		<div class="container-fluid">
+
+			<div class="alert alert-warning alert-dismissible fade d-none" id="liveDataAlert" role="alert">
+				<small id="liveDataMessage"></small>
+				<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+			</div>
+
+			<!-- MQTT Data Streams -->
+			<div class="row g-3 mb-3">
+				<div class="col-12">
+					<div class="card">
+						<div class="card-header d-flex justify-content-between align-items-center">
+							<h5 class="card-title mb-0">MQTT Data Streams
+								<span id="detectionStatusBadge" class="badge bg-secondary ms-2" style="font-size:.7rem;font-weight:500">No detections</span>
+							</h5>
+							<div class="d-flex align-items-center gap-3">
+								<div class="d-flex align-items-center gap-2">
+									<span class="text-muted" style="font-size:.75rem">ACAP</span>
+									<span id="acapStatus" class="badge bg-danger" style="font-size:.65rem">Disconnected</span>
+								</div>
+								<div class="d-flex align-items-center gap-2">
+									<span class="text-muted" style="font-size:.75rem">Web</span>
+									<span id="webStatus" class="badge bg-danger" style="font-size:.65rem">Disconnected</span>
+								</div>
+							</div>
+						</div>
+						<div class="card-body p-0">
+							<table class="table table-hover mb-0">
+								<thead>
+									<tr>
+										<th width="50px" class="ps-3"><input type="checkbox" id="selectAll" class="form-check-input"></th>
+										<th>Stream</th>
+										<th>Subscription Topic</th>
+									</tr>
+								</thead>
+								<tbody id="publishTable">
+									<tr>
+										<td class="ps-3"><input type="checkbox" class="form-check-input publish-check" data-type="events"></td>
+										<td>Events</td>
+										<td><code id="EventTopic" style="font-size:.8rem"></code></td>
+									</tr>
+									<tr>
+										<td class="ps-3"><input type="checkbox" class="form-check-input publish-check" data-type="detections"></td>
+										<td>Detections</td>
+										<td><code id="DetectionsTopic" style="font-size:.8rem"></code></td>
+									</tr>
+									<tr>
+										<td class="ps-3"><input type="checkbox" class="form-check-input publish-check" data-type="tracker"></td>
+										<td>Trackers</td>
+										<td><code id="TrackerTopic" style="font-size:.8rem"></code></td>
+									</tr>
+									<tr>
+										<td class="ps-3"><input type="checkbox" class="form-check-input publish-check" data-type="path"></td>
+										<td>Paths</td>
+										<td><code id="PathsTopic" style="font-size:.8rem"></code></td>
+									</tr>
+									<tr>
+										<td class="ps-3"><input type="checkbox" class="form-check-input publish-check" data-type="occupancy"></td>
+										<td>Occupancy</td>
+										<td><code id="OccupancyTopic" style="font-size:.8rem"></code></td>
+									</tr>
+									<tr>
+										<td class="ps-3"><input type="checkbox" class="form-check-input publish-check" data-type="anomaly"></td>
+										<td>Anomaly</td>
+										<td><code id="AnomalyTopic" style="font-size:.8rem"></code></td>
+									</tr>
+									<tr>
+										<td class="ps-3"><input type="checkbox" class="form-check-input publish-check" data-type="geospace"></td>
+										<td>Geospace</td>
+										<td><code id="GeoSpaceTopic" style="font-size:.8rem"></code></td>
+									</tr>
+									<tr>
+										<td class="ps-3"><input type="checkbox" class="form-check-input publish-check" data-type="status"></td>
+										<td>Status</td>
+										<td><code id="StatusTopic" style="font-size:.8rem"></code></td>
+									</tr>								<tr>
+									<td class="ps-3"><input type="checkbox" class="form-check-input publish-check" data-type="image"></td>
+									<td>Image</td>
+									<td><code id="ImageTopic" style="font-size:.8rem"></code></td>
+								</tr>								</tbody>
+							</table>
+						</div>
+					</div>
+				</div>
+			</div>
+
+			<!-- Device -->
+			<div class="row g-3">
+				<div class="col-lg-6">
+					<div class="card">
+						<div class="card-header">
+							<h5 class="card-title mb-0">Device</h5>
+						</div>
+						<div class="card-body p-0">
+							<table class="table mb-0">
+								<tbody>
+									<tr><td class="ps-3 text-muted" style="width:140px">Model</td><td id="deviceModel"></td></tr>
+									<tr><td class="ps-3 text-muted">Firmware</td><td id="deviceFirmware"></td></tr>
+									<tr><td class="ps-3 text-muted">Serial</td><td id="deviceSerial"></td></tr>
+									<tr><td class="ps-3 text-muted">Chip</td><td id="deviceChip"></td></tr>
+									<tr><td class="ps-3 text-muted">Architecture</td><td id="deviceArch"></td></tr>
+								</tbody>
+							</table>
+						</div>
+					</div>
+				</div>
+			</div>
+		</div>
+	</div>
+
+    <div class="toast-container position-fixed top-0 end-0 p-3">
+    </div>
+
+</div>
+<script>
+
+var app = null;
+let lastDetectionTime = 0;
+let detectionTimeout = null;
+
+$(document).ready(function() {
+
+	// Main AJAX call
+	$.ajax({
+		type: "GET",
+		url: 'app',
+		dataType: 'json',
+		cache: false,
+		success: function(data) {
+			app = data;
+			document.title = app.manifest.acapPackageConf.setup.friendlyName;
+			$('.sidebar-heading').text(app.manifest.acapPackageConf.setup.friendlyName);
+
+			// Populate device info card
+			$('#deviceModel').text(app.device.model || '—');
+			$('#deviceFirmware').text(app.device.firmware || '');
+			$('#deviceSerial').text(app.device.serial || '');
+			$('#deviceChip').text(app.device.chip || '');
+			$('#deviceArch').text(app.device.platform || '');
+
+			// Update the MQTT publisher status; the browser feed is independent.
+			if (app.status.mqtt.connected) {
+				$('#acapStatus').removeClass('bg-danger').addClass('bg-success').text('Connected');
+			} else {
+				$('#acapStatus').removeClass('bg-success').addClass('bg-danger').text('Disconnected');
+			}
+
+			var pretopic = app.mqtt.preTopic;
+			var serial = app.device.serial;
+
+			$('#EventTopic').text(pretopic + '/event/' + serial + '/#');
+			$('#DetectionsTopic').text(pretopic + '/detections/' + serial);
+			$('#TrackerTopic').text(pretopic + '/tracker/' + serial);
+			$('#PathsTopic').text(pretopic + '/path/' + serial);
+			$('#OccupancyTopic').text(pretopic + '/occupancy/' + serial);
+			$('#AnomalyTopic').text(pretopic + '/anomaly/' + serial);
+			$('#GeoSpaceTopic').text(pretopic + '/geospace/' + serial);
+			$('#StatusTopic').text(pretopic + '/status/' + serial);
+			$('#ImageTopic').text(pretopic + '/image/' + serial);
+
+			$('.publish-check[data-type="events"]').prop('checked', app.settings.publish.events);
+			$('.publish-check[data-type="occupancy"]').prop('checked', app.settings.publish.occupancy || false);
+			$('.publish-check[data-type="anomaly"]').prop('checked', app.settings.publish.anomaly || false);
+			$('.publish-check[data-type="detections"]').prop('checked', app.settings.publish.detections);
+			$('.publish-check[data-type="tracker"]').prop('checked', app.settings.publish.tracker);
+			$('.publish-check[data-type="path"]').prop('checked', app.settings.publish.path);
+			$('.publish-check[data-type="geospace"]').prop('checked', app.settings.publish.geospace);
+			$('.publish-check[data-type="status"]').prop('checked', app.settings.publish.status);
+			$('.publish-check[data-type="image"]').prop('checked', app.settings.publish.image || false);
+
+			updateSelectAllCheckbox();
+			connectCameraFeed('detections', onMessageArrived, status => {
+				if (status === 'connected') {
+					$('#webStatus').removeClass('bg-danger').addClass('bg-success').text('Connected');
+				} else {
+					$('#webStatus').removeClass('bg-success').addClass('bg-danger')
+						.text(status === 'connecting' ? 'Connecting' : 'Disconnected');
+					if (status === 'disconnected')
+						showLiveDataMessage('Live data stream disconnected; reconnecting.');
+				}
+			});
+		},
+		error: function(response) {
+			showToast("The application is not running",'danger');
+		}
+	});
+
+	function showLiveDataMessage(message) {
+		const alert = document.getElementById('liveDataAlert');
+		const messageElement = document.getElementById('liveDataMessage');
+		messageElement.textContent = message;
+		alert.classList.remove('d-none');
+		alert.classList.add('show');
+	}
+
+	function updateDetectionBadge(count) {
+		const badge = document.getElementById('detectionStatusBadge');
+		if (count > 0) {
+			badge.textContent = count + ' detection' + (count !== 1 ? 's' : '');
+			badge.className = 'badge bg-success ms-2';
+			badge.style.cssText = 'font-size:.7rem;font-weight:500';
+		} else {
+			badge.textContent = 'No detections';
+			badge.className = 'badge bg-secondary ms-2';
+			badge.style.cssText = 'font-size:.7rem;font-weight:500';
+		}
+	}
+
+	$('.publish-check').on('change', function() {
+		const checkboxType = $(this).data('type');
+		const isChecked = $(this).is(':checked');
+		app.settings.publish[checkboxType] = isChecked;
+
+		var payload = {
+			publish: app.settings.publish
+		}
+
+		$.ajax({type: "POST",
+			url: "settings",
+			dataType: 'text',
+			contentType: 'application/json',
+			data: JSON.stringify(payload),
+			success: function(response) {
+				showToast("Settings updated",'info');
+			},
+			error: function(xhr, status, error) {
+				showToast("Settings update failed",'danger');
+			}
+		});
+
+		updateSelectAllCheckbox();
+	});
+
+	$('#selectAll').on('change', function() {
+		const isChecked = $(this).is(':checked');
+		$('.publish-check').prop('checked', isChecked).trigger('change');
+	});
+
+	function updateSelectAllCheckbox() {
+		const totalCheckboxes = $('.publish-check').length;
+		const checkedCheckboxes = $('.publish-check:checked').length;
+		$('#selectAll').prop('checked', totalCheckboxes === checkedCheckboxes);
+	}
+
+	function onMessageArrived(message) {
+		try {
+			var payload = JSON.parse(message.payloadString);
+			if (payload && payload.length !== undefined) {
+				updateDetectionBadge(payload.length);
+			} else if (payload) {
+				updateDetectionBadge(1);
+			}
+			// Reset badge to "No detections" after 3 seconds of silence
+			if (detectionTimeout) clearTimeout(detectionTimeout);
+			detectionTimeout = setTimeout(() => updateDetectionBadge(0), 3000);
+		} catch(e) {}
+	}
+
+});
+
+function showToast(message, type = 'danger') {
+    const toastContainer = document.querySelector('.toast-container');
+    const textColorClass = type === 'warning' ? 'text-dark' : 'text-white';
+	const toastElement = document.createElement('div');
+	toastElement.className = 'toast align-items-center ' + textColorClass + ' bg-' + type + ' border-0';
+	toastElement.setAttribute('role', 'alert');
+	toastElement.setAttribute('aria-live', 'assertive');
+	toastElement.setAttribute('aria-atomic', 'true');
+	const flex = document.createElement('div');
+	flex.className = 'd-flex';
+	const body = document.createElement('div');
+	body.className = 'toast-body';
+	body.textContent = message;
+	const button = document.createElement('button');
+	button.type = 'button';
+	button.className = 'btn-close' + (type === 'warning' ? '' : ' btn-close-white') + ' me-2 m-auto';
+	button.setAttribute('data-bs-dismiss', 'toast');
+	button.setAttribute('aria-label', 'Close');
+	flex.appendChild(body);
+	flex.appendChild(button);
+	toastElement.appendChild(flex);
+	toastContainer.appendChild(toastElement);
+    const toast = new bootstrap.Toast(toastElement, {
+        autohide: true,
+        delay: 4000
+    });
+    toast.show();
+    toastElement.addEventListener('hidden.bs.toast', function() {
+        this.remove();
+    });
+}
+
+
+</script>
+</body>
+</html>

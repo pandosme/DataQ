@@ -1,0 +1,11 @@
+*.eap
+deploy.sh
+devices.env
+device.env
+install.sh
+deploy.sh
+deploy.py
+*.mp4
+/scripts
+
+

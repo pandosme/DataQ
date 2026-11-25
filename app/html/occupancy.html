@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Occupancy Counter</title>
+    <link rel="stylesheet" href="css/bootstrap.min.css">
+    <link rel="stylesheet" href="css/app.css">
+    <script src="js/jquery-3.7.1.min.js"></script>
+    <script src="js/bootstrap.bundle.min.js"></script>
+    <script src="js/media-stream-player.min.js"></script>
+    <script src="js/realtime.js"></script>
+    <script src="js/occupancy-history.js"></script>
+    <style>
+        #area-canvas { cursor: default; }
+        #area-canvas.draw-mode { cursor: crosshair; }
+        .area-color-swatch { display:inline-block; width:14px; height:14px; border-radius:3px; margin-right:5px; vertical-align:middle; }
+        .area-card { margin-bottom: 8px; }
+        .area-card .card-header { padding: 5px 10px; }
+        .draw-hint { font-size:0.82em; color:#555; background:#fffbe6; border:1px solid #ffe58f; border-radius:4px; padding:4px 8px; margin-top:4px; }
+        .area-name-input { background:transparent; border:none; font-weight:600; outline:none; width:130px; }
+        .area-name-input:focus { background:#f0f4ff; border-bottom:1px solid #90b4ff; border-radius:0; }
+        .occupancy-value { display:inline-block; padding:.3rem .6rem; margin:.2rem .4rem .2rem 0; background:#f2f5f8; border-radius:.3rem; font-weight:600; }
+        #history-chart { display:block; width:100%; max-height:300px; }
+        #history-legend span { display:inline-block; margin-right:1rem; font-weight:600; }
+    </style>
+</head>
+<body>
+<div class="d-flex" id="wrapper">
+            <div class="bg-light border-right" id="sidebar-wrapper">
+        <div class="sidebar-heading">&nbsp;</div>
+        <div class="list-group list-group-flush">
+            <a href="index.html" class="list-group-item list-group-item-action">Overview</a>
+            <a href="events.html" class="list-group-item list-group-item-action">Events</a>
+            <a href="detections.html" class="list-group-item list-group-item-action">Detections</a>
+            <a href="trackers.html" class="list-group-item list-group-item-action">Trackers</a>
+            <a href="paths.html" class="list-group-item list-group-item-action">Paths</a>
+            <a href="occupancy.html" class="list-group-item list-group-item-action active">Occupancy</a>
+            <a href="anomaly.html" class="list-group-item list-group-item-action">Anomaly</a>
+            <a href="geospace.html" class="list-group-item list-group-item-action">Geospace</a>
+            <hr class="sidebar-divider">
+            <a href="mqtt.html" class="list-group-item list-group-item-action">MQTT Settings</a>
+            <a href="advanced.html" class="list-group-item list-group-item-action">Advanced</a>
+            <a href="about.html" class="list-group-item list-group-item-action">About</a>
+        </div>
+    </div>
+
+    <div id="page-content-wrapper" class="p-0">
+        <div class="container-fluid">
+            <div class="col-12">
+                <div class="card">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <div class="publish-control">
+                            <label class="switch">
+                                <input type="checkbox" id="pageToggle">
+                                <span class="slider round"></span>
+                            </label>
+                            <span class="switch-label">Publish to MQTT</span>
+                        </div>
+                        <div id="connectionStatus" class="connection-status">
+                            <span id="statusMessage">Connected</span>
+                        </div>
+                    </div>
+                    <div id="locationContent" class="location-content">
+                        <div class="card-body p-2">
+                            <div class="card mb-3">
+                                <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                                    <strong>Reported occupancy</strong>
+                                    <label class="d-flex align-items-center gap-2 small" for="history-area">
+                                        Area <select id="history-area" class="form-select form-select-sm"></select>
+                                    </label>
+                                </div>
+                                <div class="card-body">
+                                    <div id="history-latest" aria-live="polite">Loading occupancy data...</div>
+                                    <div id="history-updated" class="small text-muted mb-2"></div>
+                                    <p class="small text-muted mb-0 mt-2">Values are reported counts: on-change counts include hold-down; periodic counts are interval averages. Reports are recorded even when MQTT publishing is off.</p>
+                                </div>
+                            </div>
+                            <h5>Area settings</h5>
+                            <div class="row g-2 align-items-start">
+
+                                <!-- ── Video + Canvas ── -->
+                                <div class="col-12 col-xl-8">
+                                    <div id="video-view" style="display:inline-block; position:relative;">
+                                        <div id="video" style="width:100%; height:100%; position:absolute; top:0; left:0;"></div>
+                                        <canvas id="area-canvas" width="1000" height="1000"
+                                                style="position:absolute; top:0; left:0; width:100%; height:100%; z-index:5;"></canvas>
+                                    </div>
+                                    <div id="draw-hint" class="draw-hint" style="display:none;"></div>
+
+                                    <!-- Filters card -->
+                                    <div class="card mt-2">
+                                        <div class="card-body py-2 px-3">
+                                            <div class="small fw-semibold text-uppercase text-secondary mb-2" style="letter-spacing:.05em">Filters</div>
+                                            <div class="d-flex flex-wrap gap-4 align-items-start">
+
+                                                <!-- Count checkboxes -->
+                                                <div>
+                                                    <div class="small fw-semibold mb-1">Count</div>
+                                                    <div class="d-flex gap-3">
+                                                        <div class="form-check mb-0">
+                                                            <input class="form-check-input" type="checkbox" id="count-moving">
+                                                            <label class="form-check-label small" for="count-moving">Moving</label>
+                                                        </div>
+                                                        <div class="form-check mb-0">
+                                                            <input class="form-check-input" type="checkbox" id="count-stationary">
+                                                            <label class="form-check-label small" for="count-stationary">Stationary</label>
+                                                        </div>
+                                                    </div>
+                                                    <div class="text-muted mt-1" style="font-size:.72rem">Occupancy ignores the detection Max Idle setting</div>
+                                                </div>
+
+                                                <!-- Min age -->
+                                                <div>
+                                                    <label for="age-threshold" class="small fw-semibold d-block mb-1">Min. age</label>
+                                                    <div class="input-group input-group-sm" style="width:95px">
+                                                        <input type="number" class="form-control form-control-sm" id="age-threshold"
+                                                               min="0" max="60" step="0.5" value="2">
+                                                        <span class="input-group-text">s</span>
+                                                    </div>
+                                                    <div class="text-muted mt-1" style="font-size:.72rem">Track time before counting</div>
+                                                </div>
+
+                                                <!-- Stationary time -->
+                                                <div>
+                                                    <label for="idle-threshold" class="small fw-semibold d-block mb-1">Stationary time</label>
+                                                    <div class="input-group input-group-sm" style="width:95px">
+                                                        <input type="number" class="form-control form-control-sm" id="idle-threshold"
+                                                               min="0" max="60" step="0.5" value="3">
+                                                        <span class="input-group-text">s</span>
+                                                    </div>
+                                                    <div class="text-muted mt-1" style="font-size:.72rem">Idle time to count as stationary</div>
+                                                </div>
+
+                                                <!-- Hold-down -->
+                                                <div id="hold-time-group">
+                                                    <label for="hold-time" class="small fw-semibold d-block mb-1">Hold-down</label>
+                                                    <div class="input-group input-group-sm" style="width:95px">
+                                                        <input type="number" class="form-control form-control-sm" id="hold-time"
+                                                               min="0" max="30" step="0.5" value="3">
+                                                        <span class="input-group-text">s</span>
+                                                    </div>
+                                                    <div class="text-muted mt-1" style="font-size:.72rem">Delay before reporting a decrease</div>
+                                                </div>
+
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- Publish card -->
+                                    <div class="card mt-2">
+                                        <div class="card-body py-2 px-3">
+                                            <div class="small fw-semibold text-uppercase text-secondary mb-2" style="letter-spacing:.05em">Publish</div>
+                                            <div class="d-flex flex-wrap gap-4 align-items-start">
+
+                                                <!-- Mode -->
+                                                <div>
+                                                    <label for="publish-mode" class="small fw-semibold d-block mb-1">Mode</label>
+                                                    <select class="form-select form-select-sm" id="publish-mode" style="width:130px">
+                                                        <option value="on_change">On change</option>
+                                                        <option value="periodic">Periodic</option>
+                                                    </select>
+                                                    <div class="text-muted mt-1" style="font-size:.72rem">When to send the MQTT message</div>
+                                                </div>
+
+                                                <!-- Interval (only shown in periodic mode) -->
+                                                <div id="periodic-interval-group" style="display:none">
+                                                    <label for="periodic-interval" class="small fw-semibold d-block mb-1">Interval</label>
+                                                    <select class="form-select form-select-sm" id="periodic-interval" style="width:110px">
+                                                        <option value="1">1 minute</option>
+                                                        <option value="2">2 minutes</option>
+                                                        <option value="5">5 minutes</option>
+                                                        <option value="10">10 minutes</option>
+                                                        <option value="15">15 minutes</option>
+                                                    </select>
+                                                    <div class="text-muted mt-1" style="font-size:.72rem">Average is published each interval</div>
+                                                </div>
+
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- ── Right panel ── -->
+                                <div class="col-12 col-xl-4" style="max-width:430px; overflow-y:auto; max-height:800px;">
+
+                                    <!-- Area management -->
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <strong>Areas</strong>
+                                        <div>
+                                            <button id="btn-add-area" class="btn btn-sm btn-primary">+ Add Area</button>
+                                            <button id="btn-cancel-draw" class="btn btn-sm btn-secondary" style="display:none;">Cancel</button>
+                                        </div>
+                                    </div>
+                                    <div id="area-list"></div>
+
+                                </div><!-- /right panel -->
+                            </div><!-- /row -->
+                            <div class="card mt-3">
+                                <div class="card-header"><strong>Today's reported occupancy</strong></div>
+                                <div class="card-body">
+                                    <canvas id="history-chart" width="1000" height="280" role="img"
+                                            aria-label="Today's reported occupancy from 00:00 to 00:00, in local browser time"></canvas>
+                                    <div id="history-legend" class="small"></div>
+                                    <p class="small text-muted mb-0 mt-2">00:00 to 00:00 in local browser time. Future hours are left blank.</p>
+                                    <p id="history-notice" class="small text-muted mb-0"></p>
+                                </div>
+                            </div>
+                        </div><!-- /card-body -->
+                    </div><!-- /locationContent -->
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="toast-container position-fixed top-0 end-0 p-3"></div>
+</div>
+
+<script>
+/* ─────────────────────────────────────────────────────────────────── */
+/* State                                                                */
+/* ─────────────────────────────────────────────────────────────────── */
+const AREA_COLORS = ['#e74c3c','#3498db','#2ecc71','#f39c12','#9b59b6','#1abc9c','#e67e22','#34495e'];
+
+let app          = null;
+let videoW       = 800;
+let videoH       = 450;
+
+/* Drawing */
+let drawMode     = false;
+let drawPoints   = [];        /* [{x,y}] in 0-1000 canvas space */
+let mouseCanvasX = 0;
+let mouseCanvasY = 0;
+let mouseShift   = false;
+
+/* Editing */
+let editAreaIdx  = -1;    /* index in areas[] currently selected (-1 = none)  */
+let dragVertex   = -1;    /* vertex index being dragged (-1 = none)            */
+let dragPolygon  = false; /* true when dragging entire polygon                 */
+let dragLastX    = 0;
+let dragLastY    = 0;
+let isDragging   = false; /* true once pointer has moved since mousedown       */
+
+let occupancyDashboard = null;
+
+/* ─────────────────────────────────────────────────────────────────── */
+/* Utilities                                                            */
+/* ─────────────────────────────────────────────────────────────────── */
+function areaColor(idx) { return AREA_COLORS[idx % AREA_COLORS.length]; }
+
+function hexToRgba(hex, alpha) {
+    const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16);
+    return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function canvasCoords(canvas, evt) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+        x: Math.round((evt.clientX - rect.left) * 1000 / rect.width),
+        y: Math.round((evt.clientY - rect.top)  * 1000 / rect.height)
+    };
+}
+
+function polygonCentroid(pts) {
+    let sx = 0, sy = 0;
+    for (const p of pts) { sx += p.x; sy += p.y; }
+    return { x: sx / pts.length, y: sy / pts.length };
+}
+
+/* ─── Polygon edit helpers ───────────────────────────────────────── */
+const VERTEX_R   = 15;  /* hit-test / draw radius — canvas units */
+const EDGE_HIT_R = 10;
+
+function ptSegDist(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - ax, py - ay);
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function hitVertex(poly, px, py) {
+    for (let i = 0; i < poly.length; i++)
+        if (Math.hypot(poly[i].x - px, poly[i].y - py) <= VERTEX_R) return i;
+    return -1;
+}
+
+function hitEdge(poly, px, py) {
+    for (let i = 0; i < poly.length; i++) {
+        const a = poly[i], b = poly[(i + 1) % poly.length];
+        if (ptSegDist(px, py, a.x, a.y, b.x, b.y) <= EDGE_HIT_R) return i;
+    }
+    return -1;
+}
+
+function pointInPoly(poly, px, py) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+        if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi))
+            inside = !inside;
+    }
+    return inside;
+}
+
+function getCursor(px, py, shiftKey) {
+    if (drawMode) return 'crosshair';
+    const areas = (app && app.settings.occupancy.areas) || [];
+    if (editAreaIdx >= 0 && areas[editAreaIdx]) {
+        const poly = areas[editAreaIdx].polygon || [];
+        if (poly.length && hitVertex(poly, px, py) >= 0)            return 'grab';
+        if (shiftKey && poly.length && hitEdge(poly, px, py) >= 0)  return 'copy';
+        if (poly.length && pointInPoly(poly, px, py))                return 'move';
+        return 'default';
+    }
+    for (const area of areas)
+        if (area.polygon && area.polygon.length >= 3 && pointInPoly(area.polygon, px, py))
+            return 'pointer';
+    return 'default';
+}
+
+function showToast(msg, type) {
+    const container = document.querySelector('.toast-container');
+    const id = 'toast-' + Date.now();
+    const bg = type === 'danger' ? 'bg-danger' : type === 'warning' ? 'bg-warning text-dark' : 'bg-info';
+    const toast = document.createElement('div');
+    toast.id = id;
+    toast.className = 'toast align-items-center text-white ' + bg + ' border-0 show';
+    toast.setAttribute('role', 'alert');
+    const flex = document.createElement('div');
+    flex.className = 'd-flex';
+    const body = document.createElement('div');
+    body.className = 'toast-body';
+    body.textContent = msg;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn-close btn-close-white me-2 m-auto';
+    button.addEventListener('click', () => toast.remove());
+    flex.appendChild(body);
+    flex.appendChild(button);
+    toast.appendChild(flex);
+    container.appendChild(toast);
+    setTimeout(() => document.getElementById(id)?.remove(), 4000);
+}
+
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, function(ch) {
+        return {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[ch];
+    });
+}
+
+/* ─────────────────────────────────────────────────────────────────── */
+/* Area list                                                            */
+/* ─────────────────────────────────────────────────────────────────── */
+function renderAreaList() {
+    const areas     = app.settings.occupancy.areas || [];
+    const container = document.getElementById('area-list');
+    container.innerHTML = '';
+
+    if (areas.length === 0) {
+        container.innerHTML =
+            '<p class="text-muted small mb-0">No areas defined. Click <strong>+ Add Area</strong> to draw a polygon on the video.</p>';
+        redrawCanvas();
+        return;
+    }
+
+    areas.forEach((area, idx) => {
+        const color   = areaColor(idx);
+        const areaName = escapeHtml(area.name);
+
+        container.insertAdjacentHTML('beforeend',
+            `<div class="card area-card" id="area-card-${area.id}">
+                <div class="card-header d-flex justify-content-between align-items-center"
+                     style="border-left:4px solid ${color}; background:#fafafa;">
+                    <span>
+                        <span class="area-color-swatch" style="background:${color};"></span>
+                        <input type="text" class="area-name-input" value="${areaName}"
+                               data-area-id="${area.id}">
+                    </span>
+                    <span class="d-flex align-items-center gap-2">
+                        <div class="form-check form-switch mb-0">
+                            <input class="form-check-input area-active-toggle" type="checkbox"
+                                   data-area-id="${area.id}" ${area.active ? 'checked' : ''}>
+                        </div>
+                        <button class="btn btn-sm btn-outline-danger area-delete-btn py-0"
+                                data-area-id="${area.id}" title="Delete area">&#128465;</button>
+                    </span>
+                </div>
+            </div>`);
+    });
+
+    container.querySelectorAll('.area-delete-btn').forEach(btn =>
+        btn.addEventListener('click', () => deleteArea(parseInt(btn.dataset.areaId))));
+    container.querySelectorAll('.area-active-toggle').forEach(chk =>
+        chk.addEventListener('change', () => toggleAreaActive(parseInt(chk.dataset.areaId), chk.checked)));
+    container.querySelectorAll('.area-name-input').forEach(inp => {
+        inp.addEventListener('change', () => renameArea(parseInt(inp.dataset.areaId), inp.value.trim()));
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter') inp.blur(); });
+    });
+
+    redrawCanvas();
+}
+
+/* ─────────────────────────────────────────────────────────────────── */
+/* Canvas                                                               */
+/* ─────────────────────────────────────────────────────────────────── */
+function redrawCanvas() {
+    const canvas = document.getElementById('area-canvas');
+    const ctx    = canvas.getContext('2d');
+    ctx.clearRect(0, 0, 1000, 1000);
+
+    /* Committed areas */
+    const areas = (app && app.settings.occupancy.areas) || [];
+    areas.forEach((area, idx) => {
+        if (!area.polygon || area.polygon.length < 3) return;
+        const color    = areaColor(idx);
+        const selected = (idx === editAreaIdx);
+
+        ctx.beginPath();
+        ctx.moveTo(area.polygon[0].x, area.polygon[0].y);
+        for (let i = 1; i < area.polygon.length; i++)
+            ctx.lineTo(area.polygon[i].x, area.polygon[i].y);
+        ctx.closePath();
+        ctx.fillStyle = hexToRgba(color, area.active ? 0.20 : 0.07);
+        ctx.fill();
+
+        if (selected) {
+            /* White glow behind selected polygon outline */
+            ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+            ctx.lineWidth   = 6;
+            ctx.stroke();
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth   = selected ? 2.5 : 2;
+        ctx.stroke();
+
+        const c = polygonCentroid(area.polygon);
+        ctx.font         = 'bold 28px sans-serif';
+        ctx.fillStyle    = color;
+        ctx.textAlign    = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(area.name, c.x, c.y);
+
+        /* Vertex handles for selected polygon */
+        if (selected) {
+            const hovV = hitVertex(area.polygon, mouseCanvasX, mouseCanvasY);
+            const hovE = (mouseShift && hovV < 0)
+                         ? hitEdge(area.polygon, mouseCanvasX, mouseCanvasY) : -1;
+            area.polygon.forEach((pt, vi) => {
+                const isHov = (vi === hovV);
+                ctx.beginPath();
+                ctx.arc(pt.x, pt.y, isHov ? VERTEX_R + 4 : VERTEX_R, 0, Math.PI * 2);
+                ctx.fillStyle   = isHov ? '#ffffff' : hexToRgba(color, 0.85);
+                ctx.strokeStyle = isHov ? color : 'rgba(255,255,255,0.9)';
+                ctx.lineWidth   = 2;
+                ctx.fill();
+                ctx.stroke();
+            });
+            /* Edge insertion hint dot */
+            if (hovE >= 0) {
+                ctx.beginPath();
+                ctx.arc(mouseCanvasX, mouseCanvasY, VERTEX_R, 0, Math.PI * 2);
+                ctx.fillStyle   = '#00ff88';
+                ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+                ctx.lineWidth   = 2;
+                ctx.fill();
+                ctx.stroke();
+            }
+        }
+    });
+
+    /* In-progress polygon */
+    if (drawMode && drawPoints.length > 0) {
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth   = 2;
+        ctx.beginPath();
+        ctx.moveTo(drawPoints[0].x, drawPoints[0].y);
+        for (let i = 1; i < drawPoints.length; i++)
+            ctx.lineTo(drawPoints[i].x, drawPoints[i].y);
+        ctx.lineTo(mouseCanvasX, mouseCanvasY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        drawPoints.forEach((p, i) => {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, i === 0 ? 8 : 5, 0, Math.PI * 2);
+            ctx.fillStyle   = i === 0 ? '#00ff88' : '#ffffff';
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth   = 1.5;
+            ctx.fill();
+            ctx.stroke();
+        });
+    }
+
+}
+
+/* ─────────────────────────────────────────────────────────────────── */
+/* Draw / edit mode helpers                                             */
+/* ─────────────────────────────────────────────────────────────────── */
+function updateHint() {
+    const hint = document.getElementById('draw-hint');
+    if (drawMode) {
+        hint.style.display = '';
+        hint.textContent   = 'Click to place vertices · Click first point (green) or double-click to close · Esc to cancel';
+    } else if (editAreaIdx >= 0) {
+        hint.style.display = '';
+        hint.textContent   = 'Drag vertex · Shift+click edge to add vertex · Right-click vertex to remove · Drag inside to move polygon · Click outside or Esc to deselect';
+    } else {
+        hint.style.display = 'none';
+    }
+}
+
+function startDrawMode() {
+    editAreaIdx = -1;
+    drawMode    = true;
+    drawPoints  = [];
+    document.getElementById('area-canvas').classList.add('draw-mode');
+    document.getElementById('btn-add-area').style.display    = 'none';
+    document.getElementById('btn-cancel-draw').style.display = '';
+    updateHint();
+}
+
+function cancelDrawMode() {
+    drawMode   = false;
+    drawPoints = [];
+    document.getElementById('area-canvas').classList.remove('draw-mode');
+    document.getElementById('btn-add-area').style.display    = '';
+    document.getElementById('btn-cancel-draw').style.display = 'none';
+    updateHint();
+    redrawCanvas();
+}
+
+function commitPolygon() {
+    if (drawPoints.length < 3) {
+        showToast('A polygon needs at least 3 points.', 'warning');
+        return;
+    }
+    const areas  = app.settings.occupancy.areas || [];
+    const maxId  = areas.reduce((m, a) => Math.max(m, a.id || 0), 0);
+    const newIdx = areas.length;
+    areas.push({
+        id:      maxId + 1,
+        name:    'Area ' + (maxId + 1),
+        active:  true,
+        polygon: drawPoints.map(p => ({ x: p.x, y: p.y }))
+    });
+    app.settings.occupancy.areas = areas;
+    cancelDrawMode();
+    editAreaIdx = newIdx;
+    saveOccupancySettings(() => { renderAreaList(); updateHint(); redrawCanvas(); });
+}
+
+/* ─────────────────────────────────────────────────────────────────── */
+/* Area CRUD                                                            */
+/* ─────────────────────────────────────────────────────────────────── */
+function deleteArea(id) {
+    if (!confirm('Delete this area?')) return;
+    app.settings.occupancy.areas = (app.settings.occupancy.areas || []).filter(a => a.id !== id);
+    saveOccupancySettings(() => renderAreaList());
+}
+
+function toggleAreaActive(id, active) {
+    const area = (app.settings.occupancy.areas || []).find(a => a.id === id);
+    if (area) { area.active = active; saveOccupancySettings(); redrawCanvas(); }
+}
+
+function renameArea(id, name) {
+    if (!name) return;
+    const area = (app.settings.occupancy.areas || []).find(a => a.id === id);
+    if (area) { area.name = name; saveOccupancySettings(); redrawCanvas(); }
+}
+
+/* ─────────────────────────────────────────────────────────────────── */
+/* Persistence                                                          */
+/* ─────────────────────────────────────────────────────────────────── */
+function parseNum(selector, def) {
+    const v = parseFloat($(selector).val());
+    return isNaN(v) ? def : v;
+}
+
+function applyModeVisibility() {
+    const periodic = $('#publish-mode').val() === 'periodic';
+    $('#hold-time').prop('disabled', periodic);
+    $('#hold-time-group').css('opacity', periodic ? 0.4 : 1.0);
+    $('#periodic-interval-group').toggle(periodic);
+}
+
+function saveOccupancySettings(callback) {
+    const occ         = app.settings.occupancy;
+    occ.moving        = $('#count-moving').is(':checked');
+    occ.stationary    = $('#count-stationary').is(':checked');
+    occ.ageThreshold  = parseNum('#age-threshold',  2.0);
+    occ.idleThreshold = parseNum('#idle-threshold', 3.0);
+    occ.holdTime      = parseNum('#hold-time',      3.0);
+    occ.publishMode      = $('#publish-mode').val();
+    occ.periodicInterval = parseInt($('#periodic-interval').val(), 10) || 5;
+    $.ajax({
+        type: 'POST', url: 'settings', contentType: 'application/json',
+        data: JSON.stringify({ occupancy: occ }),
+        success: () => {
+            showToast('Settings saved', 'info');
+            if (occupancyDashboard) occupancyDashboard.render();
+            if (callback) callback();
+        },
+        error:   () => showToast('Failed to save settings', 'danger')
+    });
+}
+
+/* ─────────────────────────────────────────────────────────────────── */
+/* Realtime reports                                                    */
+/* ─────────────────────────────────────────────────────────────────── */
+function updateConnectionStatus(status) {
+    const el = document.getElementById('connectionStatus');
+    const msg = document.getElementById('statusMessage');
+    el.className = 'connection-status';
+    if (status === 'connected')   msg.textContent = 'Connected';
+    if (status === 'disconnected') { el.classList.add('status-disconnected'); msg.textContent = 'Disconnected'; }
+    if (status === 'connecting' || status === 'reconnecting') {
+        el.classList.add('status-connecting');
+        msg.textContent = status.charAt(0).toUpperCase() + status.slice(1);
+    }
+}
+
+function onMessageArrived(message) {
+    let payload;
+    try { payload = JSON.parse(message.payloadString); } catch(e) { return; }
+    if (payload && payload.occupancy && occupancyDashboard) occupancyDashboard.schedule();
+}
+
+/* ─────────────────────────────────────────────────────────────────── */
+/* Video                                                                */
+/* ─────────────────────────────────────────────────────────────────── */
+function PlayVideo(aspect, rotation) {
+    videoW = 800; videoH = 450;
+    let vW = 1280, vH = 720;
+    switch (aspect) {
+        case '4:3':   videoW = 800; videoH = 600; vW = 800;  vH = 600; break;
+        case '1:1':   videoW = 800; videoH = 800; vW = 640;  vH = 640; break;
+        case '16:10': videoW = 800; videoH = 500; vW = 800;  vH = 500; break;
+        default:      videoW = 800; videoH = 450; vW = 1280; vH = 720; break;
+    }
+    if (rotation === 90 || rotation === 270) { const t = videoW; videoW = videoH; videoH = t; }
+    $('#video-view').css({ width: '100%', height: 'auto', maxWidth: videoW + 'px', aspectRatio: videoW + ' / ' + videoH });
+    const secure = location.protocol === 'https:' ? ' secure' : '';
+    const player = '<media-stream-player hostname="' + window.location.hostname + '"'
+        + ' format="RTP_H264" compression="40" audio="0"'
+        + ' resolution="' + vW + 'x' + vH + '"'
+        + ' variant="basic" autoplay' + secure + '></media-stream-player>';
+    $('#video').append(player);
+}
+
+/* ─────────────────────────────────────────────────────────────────── */
+/* Init                                                                 */
+/* ─────────────────────────────────────────────────────────────────── */
+$(document).ready(function() {
+    $.ajax({
+        type: 'GET', url: 'app', dataType: 'json', cache: false,
+        success: function(data) {
+            app = data;
+            document.title = app.manifest.acapPackageConf.setup.friendlyName;
+            $('.sidebar-heading').text(app.manifest.acapPackageConf.setup.friendlyName);
+
+            const toggle  = document.getElementById('pageToggle');
+            toggle.checked = app.settings.publish.occupancy;
+
+            toggle.addEventListener('change', function() {
+                app.settings.publish.occupancy = this.checked;
+                $.ajax({
+                    type: 'POST', url: 'settings', contentType: 'application/json',
+                    data: JSON.stringify({ publish: app.settings.publish }),
+                    error: () => showToast('Failed saving settings', 'danger')
+                });
+            });
+
+            /* Populate threshold controls */
+            const occ = app.settings.occupancy || {};
+            if (!occ.areas) occ.areas = [];
+            $('#count-moving').prop('checked',    !!occ.moving);
+            $('#count-stationary').prop('checked', !!occ.stationary);
+            $('#age-threshold').val(occ.ageThreshold  != null ? occ.ageThreshold  : 2.0);
+            $('#idle-threshold').val(occ.idleThreshold != null ? occ.idleThreshold : 3.0);
+            $('#hold-time').val(occ.holdTime != null ? occ.holdTime : 3.0);
+            $('#publish-mode').val(occ.publishMode || 'on_change');
+            $('#periodic-interval').val(occ.periodicInterval || 5);
+            applyModeVisibility();
+
+            $('#count-moving, #count-stationary').on('change', () => saveOccupancySettings());
+            $('#publish-mode').on('change', function() { applyModeVisibility(); saveOccupancySettings(); });
+            $('#periodic-interval').on('change', () => saveOccupancySettings());
+            let _thresholdTimer = null;
+            $('#age-threshold, #idle-threshold, #hold-time').on('input change', () => {
+                clearTimeout(_thresholdTimer);
+                _thresholdTimer = setTimeout(() => saveOccupancySettings(), 600);
+            });
+
+            renderAreaList();
+            PlayVideo(app.device.aspect || '16:9', app.settings.scene.rotation);
+
+            /* Canvas event listeners */
+            const canvas = document.getElementById('area-canvas');
+
+            /* Right-click: remove vertex */
+            canvas.addEventListener('contextmenu', evt => {
+                evt.preventDefault();
+                if (drawMode || editAreaIdx < 0) return;
+                const p    = canvasCoords(canvas, evt);
+                const area = (app.settings.occupancy.areas || [])[editAreaIdx];
+                if (!area) return;
+                const vi = hitVertex(area.polygon, p.x, p.y);
+                if (vi < 0) return;
+                if (area.polygon.length <= 3) {
+                    showToast('A polygon must have at least 3 vertices.', 'warning');
+                    return;
+                }
+                area.polygon.splice(vi, 1);
+                redrawCanvas();
+                saveOccupancySettings();
+            });
+
+            /* Mouse move: update cursor + process drags */
+            canvas.addEventListener('mousemove', evt => {
+                const p  = canvasCoords(canvas, evt);
+                mouseCanvasX = p.x;
+                mouseCanvasY = p.y;
+                mouseShift   = evt.shiftKey;
+
+                if (dragVertex >= 0 && editAreaIdx >= 0) {
+                    const area = (app.settings.occupancy.areas || [])[editAreaIdx];
+                    if (area && area.polygon[dragVertex]) {
+                        area.polygon[dragVertex] = { x: p.x, y: p.y };
+                        isDragging = true;
+                    }
+                } else if (dragPolygon && editAreaIdx >= 0) {
+                    const area = (app.settings.occupancy.areas || [])[editAreaIdx];
+                    if (area) {
+                        const dx = p.x - dragLastX, dy = p.y - dragLastY;
+                        area.polygon.forEach(pt => { pt.x += dx; pt.y += dy; });
+                        isDragging = true;
+                    }
+                    dragLastX = p.x;
+                    dragLastY = p.y;
+                }
+
+                canvas.style.cursor = getCursor(p.x, p.y, evt.shiftKey);
+                redrawCanvas();
+            });
+
+            /* Mouse down: start drag / select / insert vertex */
+            canvas.addEventListener('mousedown', evt => {
+                if (evt.button !== 0) return;
+                const p    = canvasCoords(canvas, evt);
+                isDragging = false;
+
+                if (drawMode) return; /* draw clicks handled by 'click' event */
+
+                const areas = app.settings.occupancy.areas || [];
+
+                if (editAreaIdx >= 0) {
+                    const area = areas[editAreaIdx];
+                    if (area && area.polygon) {
+                        /* Vertex drag */
+                        const vi = hitVertex(area.polygon, p.x, p.y);
+                        if (vi >= 0) { dragVertex = vi; return; }
+
+                        /* Shift+click on edge → insert vertex, then drag it */
+                        if (evt.shiftKey) {
+                            const ei = hitEdge(area.polygon, p.x, p.y);
+                            if (ei >= 0) {
+                                area.polygon.splice(ei + 1, 0, { x: p.x, y: p.y });
+                                dragVertex = ei + 1;
+                                isDragging = true;
+                                redrawCanvas();
+                                return;
+                            }
+                        }
+
+                        /* Drag whole polygon */
+                        if (pointInPoly(area.polygon, p.x, p.y)) {
+                            dragPolygon = true;
+                            dragLastX   = p.x;
+                            dragLastY   = p.y;
+                            return;
+                        }
+                    }
+                    /* Clicked outside — deselect */
+                    editAreaIdx = -1;
+                    updateHint();
+                    canvas.style.cursor = 'default';
+                    redrawCanvas();
+                }
+
+                /* Try to select a polygon */
+                for (let i = 0; i < areas.length; i++) {
+                    if (areas[i].polygon && areas[i].polygon.length >= 3 &&
+                        pointInPoly(areas[i].polygon, p.x, p.y)) {
+                        editAreaIdx = i;
+                        updateHint();
+                        redrawCanvas();
+                        return;
+                    }
+                }
+            });
+
+            /* Mouse up: finish drag, save if changed */
+            canvas.addEventListener('mouseup', evt => {
+                if (evt.button !== 0) return;
+                const wasDragging = isDragging;
+                dragVertex  = -1;
+                dragPolygon = false;
+                isDragging  = false;
+                if (wasDragging) saveOccupancySettings();
+            });
+
+            /* Click: draw mode vertex placement */
+            canvas.addEventListener('click', evt => {
+                if (!drawMode) return;
+                const p = canvasCoords(canvas, evt);
+                if (drawPoints.length >= 3) {
+                    const fp = drawPoints[0];
+                    if (Math.hypot(p.x - fp.x, p.y - fp.y) < 20) { commitPolygon(); return; }
+                }
+                drawPoints.push(p);
+                redrawCanvas();
+            });
+
+            /* Double-click: commit polygon in draw mode */
+            canvas.addEventListener('dblclick', evt => {
+                if (!drawMode) return;
+                drawPoints.pop(); /* second click of dblclick already added a point */
+                commitPolygon();
+            });
+
+            /* Escape: cancel draw or deselect */
+            document.addEventListener('keydown', evt => {
+                if (evt.key !== 'Escape') return;
+                if (drawMode) { cancelDrawMode(); canvas.style.cursor = 'default'; return; }
+                if (editAreaIdx >= 0) { editAreaIdx = -1; updateHint(); canvas.style.cursor = 'default'; redrawCanvas(); }
+            });
+
+            document.getElementById('btn-add-area').addEventListener('click', startDrawMode);
+            document.getElementById('btn-cancel-draw').addEventListener('click', cancelDrawMode);
+
+            occupancyDashboard = createOccupancyDashboard(() => app.settings.occupancy.areas || []);
+            connectCameraFeed('occupancy', onMessageArrived, updateConnectionStatus);
+        },
+        error: function() {
+            showToast('The application is not running', 'danger');
+            updateConnectionStatus('Disconnected');
+        }
+    });
+});
+
+</script>
+</body>
+</html>

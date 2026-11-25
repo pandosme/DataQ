@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title></title>
+    <link rel="stylesheet" href="css/bootstrap.min.css">
+    <link rel="stylesheet" href="css/app.css">
+    <script src="js/jquery-3.7.1.min.js"></script>
+    <script src="js/bootstrap.bundle.min.js"></script>
+</head>
+
+<body>
+    <div class="d-flex" id="wrapper">
+        <!-- Sidebar -->
+                <div class="bg-light border-right" id="sidebar-wrapper">
+        <div class="sidebar-heading">&nbsp;</div>
+        <div class="list-group list-group-flush">
+            <a href="index.html" class="list-group-item list-group-item-action">Overview</a>
+            <a href="events.html" class="list-group-item list-group-item-action">Events</a>
+            <a href="detections.html" class="list-group-item list-group-item-action">Detections</a>
+            <a href="trackers.html" class="list-group-item list-group-item-action">Trackers</a>
+            <a href="paths.html" class="list-group-item list-group-item-action">Paths</a>
+            <a href="occupancy.html" class="list-group-item list-group-item-action">Occupancy</a>
+            <a href="anomaly.html" class="list-group-item list-group-item-action">Anomaly</a>
+            <a href="geospace.html" class="list-group-item list-group-item-action">Geospace</a>
+            <hr class="sidebar-divider">
+            <a href="mqtt.html" class="list-group-item list-group-item-action">MQTT Settings</a>
+            <a href="advanced.html" class="list-group-item list-group-item-action">Advanced</a>
+            <a href="about.html" class="list-group-item list-group-item-action active">About</a>
+        </div>
+    </div>
+		<div id="page-content-wrapper" class="p-0">
+			<div class="container-fluid">
+				<div class="row g-3">
+					<div class="col-lg-6">
+						<div class="card">
+							<div class="card-header">
+								<h5 class="card-title mb-0">Application</h5>
+							</div>
+							<div class="card-body p-0">
+								<table class="table mb-0">
+									<tbody>
+										<tr><td class="ps-3 text-muted" style="width:140px">Name</td><td id="name"></td></tr>
+										<tr><td class="ps-3 text-muted">Package</td><td id="package"></td></tr>
+										<tr><td class="ps-3 text-muted">Version</td><td id="version"></td></tr>
+										<tr><td class="ps-3 text-muted">Vendor</td><td id="vendor"></td></tr>
+										<tr><td class="ps-3 text-muted">URL</td><td><a id="vendorLink" href="" target="_blank"><span id="url"></span></a></td></tr>
+									</tbody>
+								</table>
+							</div>
+						</div>
+					</div>
+					<div class="col-lg-6">
+						<div class="card">
+							<div class="card-header">
+								<h5 class="card-title mb-0">Support</h5>
+							</div>
+							<div class="card-body">
+								<p class="text-muted mb-3">If you find this application useful, please consider supporting its development.</p>
+								<a href="https://buymeacoffee.com/fredjuhlinl" target="_blank" class="d-inline-flex align-items-center gap-2 text-decoration-none" style="background:#FFDD00;color:#000;padding:8px 16px;border-radius:8px;font-weight:600;font-size:.9rem;transition:opacity .2s" onmouseover="this.style.opacity='0.85'" onmouseout="this.style.opacity='1'">
+									<img src="https://cdn.buymeacoffee.com/buttons/bmc-new-btn-logo.svg" alt="" width="20" height="28" style="vertical-align:middle">
+									Buy me a coffee
+								</a>
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+		</div>
+    </div>
+
+<script>
+
+$(document).ready(function() {
+
+	$.ajax({
+		type: "GET",
+		url: 'app',
+		dataType: 'json',
+		cache: false,
+		success: function(app) {
+			document.title = app.manifest.acapPackageConf.setup.friendlyName;
+			$('.sidebar-heading').text(app.manifest.acapPackageConf.setup.friendlyName);
+			$('#name').text(app.manifest.acapPackageConf.setup.friendlyName);
+			$('#package').text(app.manifest.acapPackageConf.setup.appName);
+			$('#version').text(app.manifest.acapPackageConf.setup.version);
+			$('#vendor').text(app.manifest.acapPackageConf.setup.vendor);
+			$('#url').text(app.manifest.acapPackageConf.setup.vendorUrl);
+			$("#vendorLink").attr("href",app.manifest.acapPackageConf.setup.vendorUrl);
+		},
+		error: function(response) {
+			alert(response.statusText);
+		}
+	});
+});	
+</script>
+</body>
+
+</html>

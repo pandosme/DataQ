@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title></title>
+    <link rel="stylesheet" href="css/bootstrap.min.css">
+    <link rel="stylesheet" href="css/app.css">
+    <style>
+        .message-row { cursor: pointer; }
+    </style>
+    <script src="js/jquery-3.7.1.min.js"></script>
+    <script src="js/bootstrap.bundle.min.js"></script>
+    <script src="js/realtime.js"></script>
+</head>
+<body>
+<div class="d-flex" id="wrapper">
+            <div class="bg-light border-right" id="sidebar-wrapper">
+        <div class="sidebar-heading">&nbsp;</div>
+        <div class="list-group list-group-flush">
+            <a href="index.html" class="list-group-item list-group-item-action">Overview</a>
+            <a href="events.html" class="list-group-item list-group-item-action active">Events</a>
+            <a href="detections.html" class="list-group-item list-group-item-action">Detections</a>
+            <a href="trackers.html" class="list-group-item list-group-item-action">Trackers</a>
+            <a href="paths.html" class="list-group-item list-group-item-action">Paths</a>
+            <a href="occupancy.html" class="list-group-item list-group-item-action">Occupancy</a>
+            <a href="anomaly.html" class="list-group-item list-group-item-action">Anomaly</a>
+            <a href="geospace.html" class="list-group-item list-group-item-action">Geospace</a>
+            <hr class="sidebar-divider">
+            <a href="mqtt.html" class="list-group-item list-group-item-action">MQTT Settings</a>
+            <a href="advanced.html" class="list-group-item list-group-item-action">Advanced</a>
+            <a href="about.html" class="list-group-item list-group-item-action">About</a>
+        </div>
+    </div>
+
+    <div id="page-content-wrapper" class="p-0">
+        <div class="container-fluid">
+			<div class="col-12">
+				<div class="card">
+					<div class="card-header d-flex justify-content-between align-items-center">
+						<div class="publish-control">
+							<label class="switch">
+								<input type="checkbox" id="pageToggle">
+								<span class="slider round"></span>
+							</label>
+							<span class="switch-label">Publish to MQTT</span>
+						</div>
+						<div id="connectionStatus" class="connection-status">
+							<span id="statusMessage">Connected</span>
+						</div>
+					</div>
+					<div id="locationContent" class="location-content">
+						<div class="card-body" id="settings-form">
+
+						<div class="row g-3">
+							<!-- Topics Card -->
+							<div class="col-lg-6">
+								<div class="card">
+									<div class="card-header">
+										<h5 class="card-title mb-0">Event Topics</h5>
+									</div>
+									<div class="alert alert-warning alert-dismissible fade d-none" id="liveDataAlert" role="alert">
+										<small id="liveDataMessage"></small>
+										<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+									</div>
+									<div class="card-body p-0">
+											<table class="table table-hover">
+												<thead>
+													<tr>
+														<th width="40px"></th>
+														<th>Event</th>
+														<th>Subscription topic</th>
+													</tr>
+												</thead>
+												<tbody id="topicsList">
+												</tbody>
+											</table>
+										</div>
+									</div>
+							</div>
+
+							<!-- Messages Card -->
+							<div class="col-lg-6">
+								<div class="card">
+									<div class="card-header">
+										<h5 class="card-title mb-0">Message Monitor</h5>
+									</div>
+									<div class="card-body p-0">
+											<table class="table table-hover">
+												<thead>
+													<tr>
+														<th>Timestamp</th>
+														<th>Topic</th>
+													</tr>
+												</thead>
+												<tbody id="messagesList">
+												</tbody>
+											</table>
+										</div>
+									</div>
+								</div>
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+        </div>
+    </div>
+    <div class="toast-container position-fixed top-0 end-0 p-3">
+    </div>
+</div>
+
+<!-- Modal for JSON payload -->
+<div class="modal fade" id="payloadModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><span id="messageTopic">Message Payload</span></h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <pre id="payloadContent"></pre>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+var app = null;
+let messages = [];
+
+$(document).ready(function() {
+    // Main AJAX call
+    $.ajax({
+        type: "GET",
+        url: 'app',
+        dataType: 'json',
+        cache: false,
+        success: function(data) {
+            app = data;
+            document.title = app.manifest.acapPackageConf.setup.friendlyName;
+            $('.sidebar-heading').text(app.manifest.acapPackageConf.setup.friendlyName);
+
+			const toggle = document.getElementById('pageToggle');
+
+			toggle.checked = app.settings.publish.events;
+
+			toggle.addEventListener('change', async function() {
+				try {
+					// Update the settings
+					app.settings.publish.events = this.checked;
+					var payload = {
+						publish: app.settings.publish
+					}
+					$.ajax({
+						type: "POST",
+						url: 'settings',
+						contentType: 'application/json',
+						data: JSON.stringify(payload),
+						error: function(xhr, status, error) {
+							showToast("Settings update failed", 'danger');
+						}
+					});
+
+				} catch (error) {
+					console.error('Failed to update setting:', error);
+					// Revert the toggle if saving failed
+					this.checked = !this.checked;
+					alert('Failed to update location settings');
+				}
+			});
+
+            populateTopics();
+
+            connectCameraFeed('events', onMessageArrived, updateConnectionStatus);
+        },
+        error: function(response) {
+            showToast("The application is not running",'danger');
+			updateConnectionStatus("Disconnected");
+        }
+    });
+});
+
+function updateConnectionStatus(status) {
+    const el = document.getElementById('connectionStatus');
+    const msg = document.getElementById('statusMessage');
+    el.className = 'connection-status';
+    switch (status) {
+        case 'connected':
+            msg.textContent = 'Connected';
+            break;
+        case 'disconnected':
+            el.classList.add('status-disconnected');
+            msg.textContent = 'Disconnected';
+            break;
+        case 'connecting':
+        case 'reconnecting':
+            el.classList.add('status-connecting');
+            msg.textContent = status.charAt(0).toUpperCase() + status.slice(1);
+            break;
+    }
+}
+
+document.getElementById('topicsList').addEventListener('change', function(event) {
+    if (event.target.type === 'checkbox') {
+        const topicValue = event.target.value;
+        const isChecked = event.target.checked;
+
+        // Find and update the corresponding topic in app.settings.eventTopics
+        const topicIndex = app.settings.eventTopics.findIndex(topic =>
+            topic.topic === topicValue
+        );
+
+        if (topicIndex !== -1) {
+            app.settings.eventTopics[topicIndex].enabled = isChecked;
+            var payload = {
+				eventTopics: app.settings.eventTopics
+			}
+			$.ajax({type: "POST",
+				url: 'settings',
+				contentType: 'application/json',
+				data: JSON.stringify(payload),
+				success: function(response) {
+					showToast("Settings updated",'info');
+				},
+				error: function(xhr, status, error) {
+					showToast("Settings update failed",'danger');
+				}
+			});
+        }
+    }
+});
+
+function populateTopics() {
+    const topicsList = document.getElementById('topicsList');
+    topicsList.textContent = '';
+    app.settings.eventTopics.forEach(topic => {
+        const row = document.createElement('tr');
+        const checkCell = document.createElement('td');
+        const wrapper = document.createElement('div');
+        wrapper.className = 'form-check';
+        const checkbox = document.createElement('input');
+        checkbox.className = 'form-check-input';
+        checkbox.type = 'checkbox';
+        checkbox.checked = !!topic.enabled;
+        checkbox.value = topic.topic || '';
+        checkbox.id = 'topic_' + String(topic.topic || '').replace(/[^A-Za-z0-9_-]/g, '_');
+        wrapper.appendChild(checkbox);
+        checkCell.appendChild(wrapper);
+        row.appendChild(checkCell);
+
+        const nameCell = document.createElement('td');
+        nameCell.textContent = topic.name || '';
+        row.appendChild(nameCell);
+
+        const topicCell = document.createElement('td');
+        const suffix = topic.topic && topic.topic.endsWith('/') ? '#' : '';
+        topicCell.textContent = app.mqtt.preTopic + '/event/' + app.device.serial + '/' + (topic.topic || '') + suffix;
+        row.appendChild(topicCell);
+        topicsList.appendChild(row);
+    });
+}
+
+function onMessageArrived(message) {
+    const topic = message.destinationName;
+    const payload = message.payloadString;
+
+    messages.unshift({
+        timestamp: new Date().toLocaleTimeString(),
+        topic: topic,
+        payload: payload
+    });
+
+    if (messages.length > 20) {
+        messages.pop();
+    }
+
+    updateMessagesList();
+}
+
+function updateMessagesList() {
+    const messagesList = document.getElementById('messagesList');
+    messagesList.textContent = '';
+    messages.forEach((msg, index) => {
+        const row = document.createElement('tr');
+        row.className = 'message-row';
+        row.dataset.index = index;
+        const timeCell = document.createElement('td');
+        timeCell.textContent = msg.timestamp;
+        const topicCell = document.createElement('td');
+        topicCell.textContent = msg.topic;
+        row.appendChild(timeCell);
+        row.appendChild(topicCell);
+        messagesList.appendChild(row);
+    });
+}
+
+// Event delegation for message row clicks
+document.addEventListener('click', (e) => {
+    const row = e.target.closest('.message-row');
+    if (row) {
+        const index = row.dataset.index;
+        const payload = messages[index].payload;
+        $("#messageTopic").text(messages[index].topic);
+        document.getElementById('payloadContent').textContent =
+            JSON.stringify(JSON.parse(payload), null, 2);
+
+        new bootstrap.Modal(document.getElementById('payloadModal')).show();
+    }
+});
+
+function showToast(message, type = 'danger') {
+    const toastContainer = document.querySelector('.toast-container');
+    const textColorClass = type === 'warning' ? 'text-dark' : 'text-white';
+    const toastElement = document.createElement('div');
+    toastElement.className = 'toast align-items-center ' + textColorClass + ' bg-' + type + ' border-0';
+    toastElement.setAttribute('role', 'alert');
+    toastElement.setAttribute('aria-live', 'assertive');
+    toastElement.setAttribute('aria-atomic', 'true');
+    const flex = document.createElement('div');
+    flex.className = 'd-flex';
+    const body = document.createElement('div');
+    body.className = 'toast-body';
+    body.textContent = message;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn-close' + (type === 'warning' ? '' : ' btn-close-white') + ' me-2 m-auto';
+    button.setAttribute('data-bs-dismiss', 'toast');
+    button.setAttribute('aria-label', 'Close');
+    flex.appendChild(body);
+    flex.appendChild(button);
+    toastElement.appendChild(flex);
+    toastContainer.appendChild(toastElement);
+    const toast = new bootstrap.Toast(toastElement, {
+        autohide: true,
+        delay: 4000
+    });
+    toast.show();
+    toastElement.addEventListener('hidden.bs.toast', function() {
+        this.remove();
+    });
+}
+</script>
+</body>
+</html>
