@@ -7,5 +7,4 @@ deploy.sh
 deploy.py
 *.mp4
 /scripts
-
-
+/latest
