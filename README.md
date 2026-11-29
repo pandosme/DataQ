@@ -13,7 +13,7 @@
 >
 > Device Data Hub and AXIS OS 13 support are planned for 5.0.0.
 
-### Upgrading to 4.0.0
+### Upgrading to 4.x.x
 
 Download the precompiled 3.5.0 and 4.0.0 packages from the
 [DataQ ZIP](https://www.dropbox.com/scl/fi/03gzooytc2cakmrl7kh5r/DataQ.zip?rlkey=3zx1mhin5obw6aaqz0sv5a142&dl=1),
