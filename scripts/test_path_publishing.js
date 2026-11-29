@@ -101,3 +101,84 @@ int main(void) {
         fs.rmSync(directory, { recursive: true, force: true });
     }
 });
+
+test('completed paths retain tracker birth and final positions', () => {
+    const app = path.resolve(__dirname, '../app');
+    const source = fs.readFileSync(path.join(app, 'main.c'), 'utf8');
+    const first = source.indexOf('cJSON* ProcessPaths(');
+    const last = source.indexOf('static guint anomaly_timeout_id', first);
+    assert(first >= 0 && last > first);
+    const harness = `
+#include <assert.h>
+#include <math.h>
+#include <stdlib.h>
+#include "cJSON.h"
+static cJSON *PathCache;
+static int GeoSpace_transform(int x, int y, double *lat, double *lon) {
+    (void)x; (void)y; (void)lat; (void)lon; return 0;
+}
+${source.slice(first, last)}
+static cJSON *tracker(int x, int active, double age, int distance, int timestamp) {
+    cJSON *obj = cJSON_CreateObject();
+    cJSON_AddStringToObject(obj, "id", "1");
+    cJSON_AddStringToObject(obj, "class", "Human");
+    cJSON_AddBoolToObject(obj, "active", active);
+    cJSON_AddNumberToObject(obj, "confidence", 80);
+    cJSON_AddNumberToObject(obj, "age", age);
+    cJSON_AddNumberToObject(obj, "distance", distance);
+    cJSON_AddNumberToObject(obj, "bx", 20);
+    cJSON_AddNumberToObject(obj, "by", 150);
+    cJSON_AddNumberToObject(obj, "cx", x);
+    cJSON_AddNumberToObject(obj, "cy", 150);
+    cJSON_AddNumberToObject(obj, "dx", x - 20);
+    cJSON_AddNumberToObject(obj, "dy", 0);
+    cJSON_AddNumberToObject(obj, "birth", 1000);
+    cJSON_AddNumberToObject(obj, "timestamp", timestamp);
+    cJSON_AddNumberToObject(obj, "previousTimestamp", timestamp - 1000);
+    return obj;
+}
+static cJSON *send(int x, int active, double age, int distance, int timestamp) {
+    cJSON *obj = tracker(x, active, age, distance, timestamp);
+    cJSON *result = ProcessPaths(obj);
+    cJSON_Delete(obj);
+    return result;
+}
+int main(void) {
+    assert(send(20, 1, 0, 0, 1000) == NULL);
+    assert(cJSON_GetObjectItem(PathCache, "1"));
+    assert(cJSON_GetArraySize(cJSON_GetObjectItem(cJSON_GetObjectItem(PathCache, "1"), "path")) == 1);
+    assert(send(300, 1, 2, 28, 3000) == NULL);
+    assert(send(960, 1, 3, 94, 4000) == NULL);
+    cJSON *path = send(990, 0, 4, 97, 5000);
+    assert(path);
+    cJSON *points = cJSON_GetObjectItem(path, "path");
+    cJSON *first = cJSON_GetArrayItem(points, 0);
+    cJSON *last = cJSON_GetArrayItem(points, cJSON_GetArraySize(points) - 1);
+    assert(cJSON_GetObjectItem(first, "x")->valueint == 20);
+    assert(cJSON_GetObjectItem(last, "x")->valueint == 990);
+    assert(cJSON_GetArraySize(points) == 4);
+    assert(cJSON_GetObjectItem(path, "dx")->valueint == 970);
+    cJSON_Delete(path);
+    assert(send(20, 1, 0, 0, 1000) == NULL);
+    assert(send(300, 1, 2, 28, 3000) == NULL);
+    path = send(300, 0, 3, 28, 4000);
+    assert(path);
+    points = cJSON_GetObjectItem(path, "path");
+    assert(cJSON_GetArraySize(points) == 2);
+    cJSON_Delete(path);
+    cJSON_Delete(PathCache);
+    return 0;
+}
+`;
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dataq-path-endpoints-'));
+    try {
+        const input = path.join(directory, 'paths.c');
+        const executable = path.join(directory, 'paths');
+        fs.writeFileSync(input, harness);
+        execFileSync('cc', ['-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I', app,
+            input, path.join(app, 'cJSON.c'), '-lm', '-o', executable]);
+        execFileSync(executable);
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+});

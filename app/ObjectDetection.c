@@ -292,8 +292,8 @@ void ObjectDetection_Config(cJSON* data) {
         }
         config_aoi_n = n;
     }
-    /* Backward compat: convert old rectangle AOI to polygon if no polygon set */
-    if (config_aoi_n < 3) {
+    /* A missing polygon can use the legacy rectangle; an empty one means full frame. */
+    if (!aoi_poly) {
         config_aoi_n = 0;
         cJSON *aoi = cJSON_GetObjectItem(data, "aoi");
         if (aoi) {
@@ -725,9 +725,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
         }
         bool valid = true;
         if (obj->confidence < config_min_confidence) valid = false;
-        /* Polygon AOI: if defined, center must be inside */
-        if (valid && config_aoi_n >= 3 && !od_point_in_poly(cx, cy, config_aoi_pts, config_aoi_n))
-            valid = false;
+        bool inside_aoi = config_aoi_n < 3 || od_point_in_poly(cx, cy, config_aoi_pts, config_aoi_n);
         /* Exclusion zones: center must NOT be inside any active exclusion zone */
         if (valid) {
             for (int ez = 0; ez < config_exclusion_count; ez++) {
@@ -799,7 +797,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
 			entry->directions = 0;
             entry->age = 0.0f;
             entry->max_idle_duration = 0;
-            entry->valid = valid;
+            entry->valid = inside_aoi && obj->active;
             entry->idle = false;
 			entry->speed = 0;
 			entry->maxSpeed = 0;
@@ -815,7 +813,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
                 continue;
             }
 			Adjust_For_VehicleType(entry);
-			if (valid) {
+			if (entry->valid) {
                 bool should_publish = false;
                 cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
                 if (should_publish && tracker_json) {
@@ -914,6 +912,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
                 }
             }
             float dist = calc_distance(entry->prev_cx, entry->prev_cy, cx, cy);
+            bool moved = dist >= IDLE_THRESHOLD_PCT;
             if (dist < IDLE_THRESHOLD_PCT) {
                 if (!entry->idle) {
                     entry->idle = true;
@@ -945,17 +944,6 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
 				if( entry->speed > entry->maxSpeed )
 					entry->maxSpeed = entry->speed;
                 entry->idle = false;
-                bool should_publish = false;
-                cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
-                if (should_publish && tracker_json) {
-                    tracker_callback_data_t *cb_data = malloc(sizeof(tracker_callback_data_t));
-                    if (cb_data) {
-                        cb_data->payload = cJSON_Duplicate(tracker_json, 1);
-                        cb_data->timer = 0;
-                        pending_tracker_callbacks = g_list_prepend(pending_tracker_callbacks, cb_data);
-                    }
-                    cJSON_Delete(tracker_json);
-                }
                 entry->idle_duration = 0.0f;
                 entry->idle_start_time = now;
                 entry->prev_cx = cx;
@@ -973,7 +961,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
             entry->dx = cx - entry->bx;
             entry->dy = cy - entry->by;
             entry->age = round(10.0 * ((now - entry->birthTime) / 1000.0)) / 10.0;
-            bool became_valid = !entry->valid && valid;
+            bool became_valid = !entry->valid && inside_aoi && obj->active;
             if (became_valid)
                 entry->valid = true;
             if (entry->attributes) {
@@ -986,7 +974,7 @@ static void VOD_Data(const vod_object_t *objects, size_t num_objects, void *user
             strncpy(entry->class_name, obj->class_name, sizeof(entry->class_name) - 1);
             entry->class_name[sizeof(entry->class_name) - 1] = '\0';
 			Adjust_For_VehicleType(entry);
-            if (became_valid && entry->active) {
+            if ((moved || became_valid) && entry->valid && entry->active) {
                 bool should_publish = false;
                 cJSON *tracker_json = build_tracker_json(entry, 0, &should_publish);
                 if (should_publish && tracker_json) {

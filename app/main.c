@@ -123,13 +123,11 @@ cJSON* ProcessPaths(cJSON* tracker) {
                      cJSON_GetObjectItem(tracker, "confidence")->valueint : 0;
     if (!confidence) return 0;
 
-    double age = cJSON_GetObjectItem(tracker, "age") ?
-                 cJSON_GetObjectItem(tracker, "age")->valuedouble : 0;
-    if (!age) return 0;
-
-    double distance = cJSON_GetObjectItem(tracker, "distance") ?
-                      cJSON_GetObjectItem(tracker, "distance")->valuedouble : 0;
-    if (!distance) return 0;
+    cJSON* ageItem = cJSON_GetObjectItem(tracker, "age");
+    cJSON* distanceItem = cJSON_GetObjectItem(tracker, "distance");
+    if (!cJSON_IsNumber(ageItem) || !cJSON_IsNumber(distanceItem)) return 0;
+    double age = ageItem->valuedouble;
+    double distance = distanceItem->valuedouble;
 
     // Get timestamps from tracker (passed from ObjectDetection.c)
     double currentTimestamp = cJSON_GetObjectItem(tracker, "timestamp") ?
@@ -199,18 +197,21 @@ cJSON* ProcessPaths(cJSON* tracker) {
         cJSON* cxNew = cJSON_GetObjectItem(tracker, "cx");
         cJSON* cyNew = cJSON_GetObjectItem(tracker, "cy");
         if (!cxNew || !cyNew) return 0;
-        double clat = 0, clon = 0;
-        int geo_success_current = GeoSpace_transform(cxNew->valueint, cyNew->valueint, &clat, &clon);
-        cJSON* pos2 = cJSON_CreateObject();
-        cJSON_AddNumberToObject(pos2, "x", cxNew->valuedouble);
-        cJSON_AddNumberToObject(pos2, "y", cyNew->valuedouble);
-        cJSON_AddNumberToObject(pos2, "d", 0);  // Will be updated on next tracker update
-        cJSON_AddNumberToObject(pos2, "t", currentTimestamp / 1000.0);  // Epoch seconds for stitch matching
-        if (geo_success_current) {
-            cJSON_AddNumberToObject(pos2, "lat", round(clat * 1e6) / 1e6);
-            cJSON_AddNumberToObject(pos2, "lon", round(clon * 1e6) / 1e6);
+        if (!bxItem || !byItem || cxNew->valuedouble != bxItem->valuedouble ||
+            cyNew->valuedouble != byItem->valuedouble) {
+            double clat = 0, clon = 0;
+            int geo_success_current = GeoSpace_transform(cxNew->valueint, cyNew->valueint, &clat, &clon);
+            cJSON* pos2 = cJSON_CreateObject();
+            cJSON_AddNumberToObject(pos2, "x", cxNew->valuedouble);
+            cJSON_AddNumberToObject(pos2, "y", cyNew->valuedouble);
+            cJSON_AddNumberToObject(pos2, "d", 0);
+            cJSON_AddNumberToObject(pos2, "t", currentTimestamp / 1000.0);
+            if (geo_success_current) {
+                cJSON_AddNumberToObject(pos2, "lat", round(clat * 1e6) / 1e6);
+                cJSON_AddNumberToObject(pos2, "lon", round(clon * 1e6) / 1e6);
+            }
+            cJSON_AddItemToArray(pathArr, pos2);
         }
-        cJSON_AddItemToArray(pathArr, pos2);
 
         cJSON_AddItemToObject(path, "path", pathArr);
         cJSON_AddItemToObject(PathCache, id, path);
@@ -245,7 +246,7 @@ cJSON* ProcessPaths(cJSON* tracker) {
         cJSON* pathArr = cJSON_GetObjectItem(path, "path");
         int pathLen = cJSON_GetArraySize(pathArr);
 
-        if (pathLen >= 2) {
+        if (pathLen >= 1) {
             // Update the LAST position's duration — this is where the object WAS
             // between the previous tracker event and this new movement event
             cJSON* lastPos = cJSON_GetArrayItem(pathArr, pathLen - 1);
@@ -296,12 +297,33 @@ cJSON* ProcessPaths(cJSON* tracker) {
         cJSON* pathArr = cJSON_GetObjectItem(path, "path");
         int pathLen = cJSON_GetArraySize(pathArr);
 
-        if (pathLen > 1) {
+        if (pathLen > 0) {
             // FIX #1: Calculate LAST position's duration
             // This is the final position where object was when it exited
             cJSON* last = cJSON_GetArrayItem(pathArr, pathLen - 1);
             double finalDuration = (currentTimestamp - previousTimestamp) / 1000.0; // Convert ms to seconds
             cJSON_ReplaceItemInObject(last, "d", cJSON_CreateNumber(finalDuration));
+
+            cJSON* cx = cJSON_GetObjectItem(tracker, "cx");
+            cJSON* cy = cJSON_GetObjectItem(tracker, "cy");
+            cJSON* lastX = cJSON_GetObjectItem(last, "x");
+            cJSON* lastY = cJSON_GetObjectItem(last, "y");
+            if (cJSON_IsNumber(cx) && cJSON_IsNumber(cy) &&
+                cJSON_IsNumber(lastX) && cJSON_IsNumber(lastY) &&
+                (cx->valuedouble != lastX->valuedouble || cy->valuedouble != lastY->valuedouble)) {
+                cJSON* pos = cJSON_CreateObject();
+                cJSON_AddNumberToObject(pos, "x", cx->valuedouble);
+                cJSON_AddNumberToObject(pos, "y", cy->valuedouble);
+                cJSON_AddNumberToObject(pos, "d", 0);
+                cJSON_AddNumberToObject(pos, "t", currentTimestamp / 1000.0);
+                double lat = 0, lon = 0;
+                if (GeoSpace_transform(cx->valueint, cy->valueint, &lat, &lon)) {
+                    cJSON_AddNumberToObject(pos, "lat", round(lat * 1e6) / 1e6);
+                    cJSON_AddNumberToObject(pos, "lon", round(lon * 1e6) / 1e6);
+                }
+                cJSON_AddItemToArray(pathArr, pos);
+                pathLen++;
+            }
 
             // Calculate final dwell = max time spent at any single sampled position
             double maxDwell = 0.0;
@@ -319,6 +341,8 @@ cJSON* ProcessPaths(cJSON* tracker) {
             // Ensures path properties match final tracker state
             cJSON_ReplaceItemInObject(path, "age", cJSON_CreateNumber(age));
             cJSON_ReplaceItemInObject(path, "distance", cJSON_CreateNumber(distance));
+            cJSON_ReplaceItemInObject(path, "dx", cJSON_Duplicate(cJSON_GetObjectItem(tracker, "dx"), 1));
+            cJSON_ReplaceItemInObject(path, "dy", cJSON_Duplicate(cJSON_GetObjectItem(tracker, "dy"), 1));
 
             // Update other final metadata
             cJSON* pathAnomalyItem = cJSON_GetObjectItem(tracker, "anomaly");

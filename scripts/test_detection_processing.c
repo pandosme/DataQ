@@ -53,7 +53,6 @@ static void check_filter_transition(vod_object_t *object, void (*filter)(vod_obj
     assert(tracker_count == before + 2);
 }
 
-static void move_outside_aoi(vod_object_t *object) { object->x = 800; }
 static void move_into_exclusion(vod_object_t *object) { object->x = 400; }
 static void lower_confidence(vod_object_t *object) { object->confidence = 20; }
 static void shrink_object(vod_object_t *object) { object->w = 5; }
@@ -92,22 +91,79 @@ int main(void) {
     assert(cJSON_IsFalse(cJSON_GetObjectItem(last_tracker, "active")));
     assert(cJSON_GetObjectItem(last_tracker, "distance")->valueint == 13);
 
+    cJSON *scene = cJSON_Parse("{\"aoi_polygon\":[],\"aoi\":{\"x1\":50,\"y1\":50,\"x2\":950,\"y2\":950}}");
+    ObjectDetection_Config(scene);
+    assert(config_aoi_n == 0);
+    cJSON_Delete(scene);
+    object = (vod_object_t) {
+        .id = "full-frame", .class_name = "human", .confidence = 80,
+        .x = -30, .y = 100, .w = 100, .h = 100, .active = true
+    };
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetObjectItem(last_tracker, "bx")->valueint == 20);
+    object.x = 930;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_GetObjectItem(last_tracker, "cx")->valueint == 980);
+    object.x = 940;
+    object.active = false;
+    VOD_Data(&object, 1, NULL);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(last_tracker, "active")));
+    assert(cJSON_GetObjectItem(last_tracker, "cx")->valueint == 990);
+    ObjectDetection_Reset();
+
+    scene = cJSON_Parse("{\"aoi\":{\"x1\":50,\"y1\":50,\"x2\":950,\"y2\":950}}");
+    ObjectDetection_Config(scene);
+    assert(config_aoi_n == 4);
+    assert(config_aoi_pts[0].x == 50 && config_aoi_pts[2].x == 950);
+    cJSON_Delete(scene);
+
     object = (vod_object_t) {
         .id = "aoi", .class_name = "human", .confidence = 80,
-        .x = 100, .y = 100, .w = 100, .h = 100, .active = true
+        .x = -30, .y = 100, .w = 100, .h = 100, .active = true
     };
-    config_aoi_pts[0] = (od_poly_pt_t) {0, 0};
+    config_aoi_pts[0] = (od_poly_pt_t) {200, 0};
     config_aoi_pts[1] = (od_poly_pt_t) {600, 0};
     config_aoi_pts[2] = (od_poly_pt_t) {600, 1000};
-    config_aoi_pts[3] = (od_poly_pt_t) {0, 1000};
+    config_aoi_pts[3] = (od_poly_pt_t) {200, 1000};
     config_aoi_n = 4;
-    check_filter_transition(&object, move_outside_aoi);
-    object.x = 100;
+    int before_aoi = tracker_count;
     VOD_Data(&object, 1, NULL);
+    assert(tracker_count == before_aoi);
+    assert(cJSON_GetArraySize(last_detections) == 0);
+    object.x = 250;
+    VOD_Data(&object, 1, NULL);
+    assert(tracker_count == before_aoi + 1);
+    assert(cJSON_GetObjectItem(last_tracker, "bx")->valueint == 20);
+    assert(cJSON_GetObjectItem(last_tracker, "cx")->valueint == 300);
     assert(cJSON_GetArraySize(last_detections) == 1);
     assert(cJSON_IsTrue(cJSON_GetObjectItem(last_tracker, "active")));
+    object.x = 910;
+    VOD_Data(&object, 1, NULL);
+    assert(tracker_count == before_aoi + 2);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(last_tracker, "active")));
+    assert(cJSON_GetObjectItem(last_tracker, "cx")->valueint == 960);
+    assert(cJSON_GetObjectItem(last_tracker, "bx")->valueint == 20);
+    object.x = 940;
+    object.active = false;
+    VOD_Data(&object, 1, NULL);
+    assert(tracker_count == before_aoi + 3);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(last_tracker, "active")));
+    assert(cJSON_GetObjectItem(last_tracker, "cx")->valueint == 990);
+    assert(cJSON_GetObjectItem(last_tracker, "bx")->valueint == 20);
+    assert(g_hash_table_lookup(detectionCache, object.id) == NULL);
+
+    strcpy(object.id, "never-enters");
+    object.x = -30;
+    object.active = true;
+    before_aoi = tracker_count;
+    VOD_Data(&object, 1, NULL);
+    object.active = false;
+    VOD_Data(&object, 1, NULL);
+    assert(tracker_count == before_aoi);
+    assert(cJSON_GetArraySize(last_detections) == 0);
     ObjectDetection_Reset();
     config_aoi_n = 0;
+    object.active = true;
 
     config_exclusion_count = 1;
     config_exclusions[0].n = 4;
