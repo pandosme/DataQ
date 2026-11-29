@@ -13,6 +13,7 @@
 #define DDH_TOPIC "com.axis.scene.object_track.v1"
 #define DDH_FRAME_TOPIC "com.axis.scene.frame.v1"
 #define DDH_STATIC_FRAME_TOPIC "com.axis.scene.frame.experimental.static.v0"
+#define DDH_EXPERIMENTAL_FRAME_TOPIC "com.axis.scene.frame.experimental.v0"
 #define DDH_MAX_CACHED_OBJECTS 256
 #define DDH_REPLAY_SILENCE_MS 500
 #define DDH_STALE_TIMEOUT_MS 30000
@@ -50,7 +51,8 @@ static cJSON *topic_definitions = NULL;
 static guint replay_timer_id = 0;
 static guint reconnect_timer_id = 0;
 static int ddh_channel_id = 1;
-static gboolean static_object_mode = FALSE;
+static gboolean static_object_mode = TRUE;
+static const char *selected_frame_topic = DDH_EXPERIMENTAL_FRAME_TOPIC;
 static gint ddh_connected = 0;
 static gint ddh_shutting_down = 0;
 static gint reconnect_in_progress = 0;
@@ -79,7 +81,7 @@ static gint64 last_real_sample_ms = 0;
 static gboolean reconnect_client(gpointer user_data);
 
 static const char *active_frame_topic(void) {
-    return static_object_mode ? DDH_STATIC_FRAME_TOPIC : DDH_FRAME_TOPIC;
+    return selected_frame_topic;
 }
 
 static void increment_metric(guint64 *metric) {
@@ -446,38 +448,70 @@ static int end_cached_object(const char *id, cJSON *classification, cJSON *bbox)
 static void mark_cached_object_disappeared(const char *id) {
     ddh_cached_object_t *cached = id ? g_hash_table_lookup(object_cache, id) : NULL;
     if (cached) {
+        bool was_hidden = cached->object.hidden;
         cached->object.hidden = true;
         cached->last_real_ms = g_get_monotonic_time() / 1000;
+        if (!was_hidden && object_callback)
+            object_callback(&cached->object, 1, VOD_BATCH_REAL, object_callback_data);
     }
 }
 
 static void rename_cached_object(const char *from_id, const char *to_id) {
     if (!from_id || !to_id || strcmp(from_id, to_id) == 0) return;
 
+    if (g_hash_table_contains(object_cache, to_id)) {
+        end_cached_object(from_id, NULL, NULL);
+        return;
+    }
+
+    char *new_key = strdup(to_id);
+    if (!new_key) {
+        LOG_WARN("%s: Failed to allocate renamed track key\n", __func__);
+        return;
+    }
     gpointer old_key = NULL;
     gpointer cached_value = NULL;
-    if (!g_hash_table_steal_extended(object_cache, from_id, &old_key, &cached_value)) return;
+    if (!g_hash_table_steal_extended(object_cache, from_id, &old_key, &cached_value)) {
+        free(new_key);
+        return;
+    }
 
-    g_hash_table_remove(object_cache, to_id);
     ddh_cached_object_t *cached = cached_value;
     snprintf(cached->object.previous_id, sizeof(cached->object.previous_id), "%s", from_id);
     snprintf(cached->object.id, sizeof(cached->object.id), "%s", to_id);
-    cached->object.hidden = false;
     cached->last_real_ms = g_get_monotonic_time() / 1000;
     free(old_key);
-    g_hash_table_insert(object_cache, strdup(to_id), cached);
+    g_hash_table_insert(object_cache, new_key, cached);
 }
 
 static void process_frame(cJSON *root, gboolean complete_snapshot) {
     increment_metric(&frame_sample_count);
     cJSON *detections = cJSON_GetObjectItemCaseSensitive(root, "detections");
-    if (!cJSON_IsArray(detections)) {
+    if (detections && !cJSON_IsArray(detections)) {
         increment_metric(&malformed_sample_count);
         return;
+    }
+    cJSON *events = cJSON_GetObjectItemCaseSensitive(root, "track_events");
+    cJSON *event = NULL;
+    cJSON_ArrayForEach(event, events) {
+        cJSON *type = cJSON_GetObjectItemCaseSensitive(event, "type");
+        cJSON *from_id = cJSON_GetObjectItemCaseSensitive(event, "from_id");
+        cJSON *to_id = cJSON_GetObjectItemCaseSensitive(event, "to_id");
+        if (static_object_mode && cJSON_IsString(type) && type->valuestring &&
+            strcmp(type->valuestring, "Rename") == 0 &&
+            cJSON_IsString(from_id) && from_id->valuestring &&
+            cJSON_IsString(to_id) && to_id->valuestring)
+            rename_cached_object(from_id->valuestring, to_id->valuestring);
     }
     int detection_count = cJSON_IsArray(detections) ? cJSON_GetArraySize(detections) : 0;
     vod_object_t *updates = detection_count > 0 ? calloc(detection_count, sizeof(vod_object_t)) : NULL;
     GHashTable *seen_ids = g_hash_table_new(g_str_hash, g_str_equal);
+    if ((detection_count > 0 && !updates) || !seen_ids) {
+        LOG_WARN("%s: Failed to allocate frame processing state\n", __func__);
+        free(updates);
+        if (seen_ids) g_hash_table_destroy(seen_ids);
+        return;
+    }
     size_t update_count = 0;
 
     cJSON *detection = NULL;
@@ -531,7 +565,7 @@ static void process_frame(cJSON *root, gboolean complete_snapshot) {
     }
     free(updates);
 
-    if (complete_snapshot) {
+    if (complete_snapshot && cJSON_IsArray(detections)) {
         /* Frame v1 is a complete active-object snapshot. */
         GHashTableIter cache_iterator;
         gpointer cache_key = NULL;
@@ -549,8 +583,6 @@ static void process_frame(cJSON *root, gboolean complete_snapshot) {
     }
     g_hash_table_destroy(seen_ids);
 
-    cJSON *events = cJSON_GetObjectItemCaseSensitive(root, "track_events");
-    cJSON *event = NULL;
     cJSON_ArrayForEach(event, events) {
         cJSON *type = cJSON_GetObjectItemCaseSensitive(event, "type");
         if (!cJSON_IsString(type) || !type->valuestring) continue;
@@ -562,11 +594,7 @@ static void process_frame(cJSON *root, gboolean complete_snapshot) {
             }
         } else if (strcmp(type->valuestring, "Rename") == 0) {
             cJSON *from_id = cJSON_GetObjectItemCaseSensitive(event, "from_id");
-            cJSON *to_id = cJSON_GetObjectItemCaseSensitive(event, "to_id");
-            if (static_object_mode && cJSON_IsString(from_id) && from_id->valuestring &&
-                cJSON_IsString(to_id) && to_id->valuestring)
-                rename_cached_object(from_id->valuestring, to_id->valuestring);
-            else if (cJSON_IsString(from_id) && from_id->valuestring)
+            if (!static_object_mode && cJSON_IsString(from_id) && from_id->valuestring)
                 end_cached_object(from_id->valuestring, NULL, NULL);
         } else if (static_object_mode && strcmp(type->valuestring, "Disappeared") == 0) {
             cJSON *id = cJSON_GetObjectItemCaseSensitive(event, "object_track_id");
@@ -882,6 +910,7 @@ void VOD_Set_Static_Object_Mode(bool enabled) {
         return;
     }
     static_object_mode = enabled;
+    selected_frame_topic = enabled ? DDH_STATIC_FRAME_TOPIC : DDH_FRAME_TOPIC;
 }
 
 bool VOD_Set_Topic(const char *topic) {
@@ -890,12 +919,19 @@ bool VOD_Set_Topic(const char *topic) {
         return false;
     }
     if (!topic || (strcmp(topic, DDH_FRAME_TOPIC) != 0 &&
-                   strcmp(topic, DDH_STATIC_FRAME_TOPIC) != 0)) {
+                   strcmp(topic, DDH_STATIC_FRAME_TOPIC) != 0 &&
+                   strcmp(topic, DDH_EXPERIMENTAL_FRAME_TOPIC) != 0)) {
         LOG_WARN("%s: Unsupported DataHub frame topic: %s\n",
                  __func__, topic ? topic : "<missing>");
         return false;
     }
-    static_object_mode = strcmp(topic, DDH_STATIC_FRAME_TOPIC) == 0;
+    if (strcmp(topic, DDH_FRAME_TOPIC) == 0)
+        selected_frame_topic = DDH_FRAME_TOPIC;
+    else if (strcmp(topic, DDH_STATIC_FRAME_TOPIC) == 0)
+        selected_frame_topic = DDH_STATIC_FRAME_TOPIC;
+    else
+        selected_frame_topic = DDH_EXPERIMENTAL_FRAME_TOPIC;
+    static_object_mode = strcmp(selected_frame_topic, DDH_FRAME_TOPIC) != 0;
     return true;
 }
 

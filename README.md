@@ -1,5 +1,54 @@
 # DataQ
 
+> **Breaking change in 4.0.0:** The application package is renamed
+> from `DataQ` to `dataq`. This is **not an in-place upgrade**. Before removing
+> the old application, back up your settings and MQTT configuration; then install
+> `dataq` and restore the required configuration. Installation may fail while
+> the old `DataQ` package is present.
+>
+> The application URL changes from `/local/DataQ/` to `/local/dataq/`, the
+> installation directory and Axis event identity change to `dataq`, and the
+> default MQTT client ID changes to `dataq-<serial>`. Update integrations and
+> broker rules as needed; the default MQTT topic prefix remains `dataq`.
+>
+> Version 5.0.0 uses Device Data Hub and requires AXIS OS 13.
+
+### Upgrading to 4.x.x
+
+Download the precompiled 3.5.0 and 4.0.0 packages from the
+[DataQ ZIP](https://www.dropbox.com/scl/fi/03gzooytc2cakmrl7kh5r/DataQ.zip?rlkey=3zx1mhin5obw6aaqz0sv5a142&dl=1),
+then:
+
+1. Install DataQ 3.5.0 over the existing `DataQ` application.
+2. Under **Advanced**, click **Download settings** and save
+   `DataQ_Settings_[SERIAL].json`.
+3. Uninstall DataQ 3.5.0.
+4. Install DataQ 4.0.0 (`dataq`).
+5. Under **Advanced**, click **Upload settings** and select the saved file.
+   Restart DataQ afterward to apply all settings.
+6. Under **MQTT**, enter the broker password; it is not included in the backup.
+   Certificates and private keys are also excluded and must be restored separately.
+
+Uploading replaces settings and can reconnect MQTT.
+
+Version 5.0.0 uses the Device Data Hub detection source and manifest schema
+2.2.0. The default build uses Axis SDK 12.11.0.
+
+### Device Data Hub
+
+The default live source is `com.axis.scene.frame.experimental.v0` for
+channel 1, displayed by Data Hub as `com.axis.scene.frame.experimental.v0#1`.
+DataQ also subscribes to `com.axis.scene.object_track.v1` for track summaries.
+The experimental frame topic may change or disappear. **Advanced > DataHub
+Detection Source** can select a supported alternative; restart after changing it.
+Previously saved explicit source choices are retained.
+
+Frame updates are incremental: an absent detection is not by itself a track
+ending. `Disappeared` hides a track until it reappears or ends, while `Rename`
+preserves its DataQ tracker identity when possible. The DataHub source does not
+provide the VOD prediction setting; the tracker-prediction switch has no effect.
+Actual classes and attributes depend on the camera's Data Hub data.
+
 DataQ is an MQTT client for Axis cameras that enables custom data-driven solutions when standard camera data and formats are insufficient. It processes, filters, and transforms camera analytics before MQTT publishing to optimize resource usage.
 DataQ makes integration and solution development easier by publishing purpose-built data structures for each use case, reducing bandwidth and adding pre-calculated properties such as age, distance, direction, speed, and idle time.
 
@@ -14,7 +63,7 @@ DataQ makes integration and solution development easier by publishing purpose-bu
 - Resource-efficient publishing
 - Optimized data transformation
 - Real-time analytics processing
-- WYSIWYG. All video overlays are generated from data published on MQTT.
+- Live video overlays use the camera's direct, admin-protected data feed.
 
 **Data Filters**
 - Data type publish
@@ -39,167 +88,8 @@ DataQ makes integration and solution development easier by publishing purpose-bu
 - Axis Radar D2110 or D2210
 
 **Both**
-- MQTT Broker with WebSocket support
+- MQTT broker (optional, for publishing data to external consumers)
 - MQTT client for data consumption
-
-***
-
-## Device Data Hub and AXIS OS 13
-
-DataQ 4.0.0 consumes `com.axis.scene.frame.v1` and
-`com.axis.scene.object_track.v1` through the released Device Data Hub API instead
-of requesting direct Video Object Detection D-Bus access. It requires
-ACAP Native SDK 12.11 and AXIS OS 13 on a product that supports Device Data Hub.
-AXIS OS 12 is not supported because its Device Data Hub does not provide
-detections for stationary objects.
-
-For live object detection, `com.axis.scene.frame.v1` is the closest match: it
-supplies per-frame object updates for bounding boxes, classification, and object
-lifecycle events. `com.axis.scene.object_track.v1` complements it with completed
-track summaries; it is not the live detection source. Keep the released frame
-topic as the default. **Advanced > DataHub Detection Source** selects between
-`com.axis.scene.frame.v1` and `com.axis.scene.frame.experimental.static.v0`.
-Click **Save Detection Source**, then restart DataQ. The choice is persisted as
-`scene.dataHubTopic` in Settings. The page shows the currently active topic,
-connection, and classification status separately from the saved selection.
-Existing `staticObjectsExperimental` settings are preserved when no topic has
-been explicitly selected. The experimental topic retains stationary tracks
-using delta updates and may change or disappear.
-
-Only these two frame formats are supported by the current adapter. Choosing
-between them uses a fixed GUI list, not DataHub topic discovery. Startup queries
-definitions only for the selected frame topic and its companion track-summary
-topic; it does not enumerate all topics or their instance metadata.
-Selecting `com.axis.analytics_scene_description`, a completed-track summary, or an
-instance-suffixed name such as `com.axis.scene.frame.v1#1` is not supported.
-The adapter subscribes by topic name and processes `channel_id: 1`; an
-instance label is not automatically a different topic. A different payload
-format requires its own verified parser. Changing sources does not enable
-the camera's classifier: `unclassified-only` means no usable classified
-records have been accepted; inspect source counters and camera logs as well.
-
-The GUI's **Label Filter** uses a fixed DataQ list, independent of DataHub topic
-definitions and observed detections: Human, Head, Car, Truck, Bus, Bike, Vehicle,
-Other, LicensePlate, Animal, Hat, Helmet, Bag, Trailer, and Unknown. It is
-available even when the detection source is disconnected, and saved exclusions
-remain selected. These are filter choices, not a camera capability list; actual
-classes depend on the camera and firmware. Topic schema properties are shown
-separately for diagnostics. The same fixed list is used in the status API and
-MQTT connect metadata.
-
-Run the selector and source-setting regression tests with
-`node --test scripts/test_detection_labels.js scripts/test_datahub_topic.js scripts/test_package_identity.js`
-(Node.js 18 or newer and a C compiler).
-
-This release uses the lowercase technical package name and executable `dataq`
-while retaining the display name **DataQ** and the `dataq/#` MQTT topic prefix.
-Only detections are enabled by default.
-Tracker, path, occupancy,
-  geospace, anomaly, image, and event publishing remain disabled until explicitly
-  selected for a later comparison.
-
-The installation directory is `/usr/local/packages/dataq/`, HTTP routes use
-`/local/dataq/`, and the default MQTT client ID is `dataq-<serial>`. Axis event
-topics use the application identity `dataq` instead of the legacy `DataQ`.
-Update HTTP integrations, event rules, and MQTT client-ID-specific broker rules
-accordingly; MQTT publishing topic suffixes and the default prefix are unchanged.
-
-**Migration from 3.3.x:** This is not an in-place upgrade of the case-sensitive
-`DataQ` identity. The camera rejects installation while an application with that
-name in a different case exists. Back up settings, MQTT configuration,
-certificates, and other local data before removing the old app. Only then install
-the lowercase package and restore the required configuration. Automatic settings
-migration between these identities is not implemented; do not assume the old
-application backup will be restored to the new name.
-
-Uppercase 4.0.0 test packages failed during installation on both AXIS OS 12.11.77
-and 13.2.1: the Nexus plugin rejected the generated `acap-dataq` account for
-manifest name `DataQ`. The lowercase identity matches that account without
-changing camera accounts or authorization policies. Earlier lowercase 4.0.0 test
-builds already use this identity. Installation and migration still need camera
-validation before production deployment; a successful build is not sufficient.
-
-Device Data Hub callbacks are copied onto DataQ's GLib main context. Live
-`frame.v1` detections own the active-object cache. Classless frames may update an
-already classified object, but cannot create one. `TrackEnded` and `Rename` frame
-events remove cached IDs immediately. Terminal `object_track.v1` summaries can
-enrich and remove matching IDs through their nested `parts`, but are never added
-to the active cache.
-
-After 500 ms without a live frame update, DataQ republishes cached objects
-once per second with `"synthetic": true`. This best-effort retention maintains
-stationary detections without updating movement, distance, direction, or path
-state. Objects with no update or terminal event for 30 seconds are emitted once
-as inactive and removed. Disconnects, resets, and deleted topic instances clear
-the complete cache. The cache retains at most 256 objects and reports evictions,
-explicit endings, stale removals, frame samples, and terminal summaries at
-`/local/dataq/objectdetections`.
-
-On AXIS OS 12.11.77, classified scene records did not appear until the camera was
-rebooted. After reboot, both live frames and terminal summaries included classes.
-The adapter reports `classification_status: "receiving-classified"` after the
-first usable record and `"unclassified-only"` when only classless records arrive.
-
-Build both target architectures with:
-
-```sh
-./build.sh
-```
-
-The comparison tools in `scripts/` can compare capture files from a 3.3.0 device
-and a 4.0.0 device, or monitor two configured MQTT sources. For live inspection,
-install Paho MQTT 2.x and run the monitor with its anonymous broker defaults
-(`mqtt.internal:1883`, front camera `B8A44F3024BB`):
-
-```sh
-python3 -m pip install -r scripts/requirements.txt
-python3 scripts/monitor_detections.py
-```
-
-Aligned scenes remain silent. Human-readable differences go to stdout, while
-connection, malformed-payload, stale-source, capture, and shutdown summaries go
-to stderr. Stop with Ctrl+C. Emit machine-readable JSONL and retain replayable
-raw messages with:
-
-```sh
-python3 scripts/monitor_detections.py --json --capture-dir captures/front
-python3 scripts/compare_detections.py \
-  captures/front/baseline.jsonl captures/front/shadow.jsonl
-```
-
-The monitor compares the latest fresh scene snapshots rather than MQTT message
-cadence, and reevaluates differences only when a new snapshot arrives. By
-default both snapshots must be no more than 750 ms old, a difference must occur
-in at least two distinct comparisons over one second, and persistent differences
-repeat every five seconds. Inactive terminal detections, invalid boxes, and the
-expected DDH synthetic-state flag are excluded from normal discrepancy output.
-Use `--include-inactive` or `--include-synthetic-differences` when investigating
-lifecycle details. Detection-topic silence is expected for an empty scene, so
-stale-source warnings are disabled by default; use `--stale-seconds` to enable
-them when diagnosing MQTT transport.
-
-Objects associate at IoU 0.25. Position differs when IoU is below 0.75 or center
-distance exceeds 15 points in the normalized `[0,1000]` scene. IoU-only
-differences are ignored for boxes within five points of a horizontal image edge
-or no wider than 15 points, where small rounding changes distort IoU. Tune these
-with `--window-ms`, `--hold-ms`, `--minimum-observations`, `--repeat-seconds`,
-`--match-iou`, `--position-iou`, `--center-threshold`, `--edge-margin`,
-`--narrow-width`, and `--stale-seconds`; use `--help` for broker, serial, and
-topic-prefix overrides.
-
-The comparator aligns timestamped messages within 750 ms by default, pairs only
-the remaining untimestamped messages by position, and matches objects by
-normalized class and bounding-box intersection-over-union. It reports unpaired
-messages and detections rather than silently discarding them. Object IDs are
-intentionally not compared because direct VOD numeric IDs and DDH UUIDs are
-source-local. The live monitor may display those IDs to identify each side, but
-never uses equality between them. Confidence, age, idle time, direction,
-distance, and timestamps are also excluded from live difference reporting. Use
-`--window-ms` and `--minimum-iou` to tune offline matching.
-
-This branch does not adopt the older `libmdb` Message Broker API. Axis marks that
-API as beta and removes it in AXIS OS 13; Device Data Hub is its supported
-replacement.
 
 ***
 
@@ -212,6 +102,24 @@ The ZIP file contains:
 DataQ_Radar builds are distributed separately.
 
 It is a good idea to regularly download the latest version as new features and bug fixes are published.<br>
+
+### Deploy to multiple devices
+
+Run the local `./deploy.py` to upload packages in parallel to the devices
+listed in `devices.env` beside the script. It requires Python 3 and curl. The CSV
+header is `Address,Type,Architecture,User,Password`; the legacy spellings
+`Adress` and `Arhcitecture` are also accepted. Use `Camera` or `Radar` and
+`aarch64` or `armv7hf`. Addresses may include `http://` or `https://`; HTTP is
+used when no scheme is specified.
+
+Place exactly one matching EAP per device type and architecture beside the
+script. The script validates the entire list before uploading and exits with an
+error if any upload fails. For a single camera, the local `./install.sh` reads
+`url`, `user` and `password` from `device.env`, detects the camera architecture
+and installs the matching camera EAP. Axis installs an uploaded package but
+starts it automatically only if the existing application was already running.
+The scripts and credential files are local and excluded from Git; keep the
+credential files private.
 
 ***
 
@@ -232,7 +140,13 @@ Event-based triggers for actions, offering streamlined MQTT message publishing c
 - Classification data
 - High data throughput
 
-The Detections page controls detection publishing, detection settings, label filtering, and scene filters. Disabling **Publish Detections** stops the detections MQTT stream and hides the live video/AOI/exclusion-zone editor, while **Detection Settings** and **Label Filter** remain available for configuration.
+The Detections page controls MQTT publishing, detection settings, label filtering, and scene filters. Disabling **Publish to MQTT** stops external detections messages but leaves the local live overlay and AOI/exclusion-zone editor available. **Detection Settings** and **Label Filter** also remain available.
+The live overlay receives data through the camera's admin-protected, same-origin Server-Sent Events feed. The browser does not connect to MQTT, and visualization continues when the broker is disconnected. MQTT publish settings remain available for external consumers. Inactive detections are not drawn.
+
+Detection filters apply continuously to both MQTT output and live visualization.
+When an accepted object becomes filtered, its tracker sends an inactive update
+using its last accepted state so consumers can remove it. If it becomes eligible
+again, it starts a new track.
 
 **Detection Scene Filters**
 - **Area of Interest** — one polygon where detections are accepted. Leave it empty to use the full frame; use **Clear** to remove the current AOI.
@@ -245,6 +159,13 @@ The Detections page controls detection publishing, detection settings, label fil
 - Optimized bandwidth usage
 
 **Path Data**
+- Completed paths are published only when they contain at least 3 sampled
+  positions and their net displacement `sqrt(dx² + dy²)` is at least 150 units
+  (15% of the 0–1000 coordinate view). Exactly 150 is accepted. This filter is
+  applied after stitching and also excludes rejected paths from browser
+  visualization and recent-path data; it does not use cumulative travel distance.
+- Published path `distance` is rounded to the nearest integer, including for
+  stitched paths.
 - Ideal for post-processing applications
   - Flow heatmaps
   - Dwell analysis
@@ -257,6 +178,33 @@ The Detections page controls detection publishing, detection settings, label fil
   - Queue management
   - Loitering detection
   - Space utilisation
+
+  Occupancy counts apply the detection filters, but ignore the detection Max Idle
+  setting in both publish modes. When motion exceeds the existing movement
+  threshold, an object immediately stops contributing to a stationary-only raw
+  count. On-change hold-down and periodic averaging still control when and how
+  changes are published. Objects remain eligible only while the camera reports
+  them as active. Occupancy age is independent of the detection age reset after
+  Max Idle.
+
+  Each occupancy report includes `periodic`: `null` for on-change reporting or
+  the interval in minutes for periodic reporting. `count` is `"All"`,
+  `"Moving"`, or `"Stationary"` according to the selected motion types; it is
+  `null` when neither is selected. These fields are also retained in history.
+
+  The Occupancy page separates reported data from area configuration:
+  - The latest reported counts and their timestamp appear at the top, with an
+    area selector that also supports the whole-scene fallback.
+  - Video is used for defining and editing areas, without detection overlays.
+  - A per-label graph at the bottom shows today's reported values, from 00:00
+    to the next 00:00 in local browser time. Future hours remain blank.
+  - The values follow the configured reporting mode: held counts for on-change
+    mode, or interval averages for periodic mode, rather than raw detections.
+
+  History is collected in camera memory even while the page is closed or MQTT
+  publishing is disabled, and is lost when the application restarts. It retains
+  every report for up to 24 hours, with a shared limit of 8,192 reports across
+  areas. The page warns when that limit shortens the available history.
 
   Occupancy supports up to 8 configurable polygon areas. Each area publishes its own counter independently.
 
@@ -301,6 +249,49 @@ MQTT Heartbeat published every 15 minutes
 
 ## Integration Specifications
 
+### Detection label inventory
+
+The Label Filter always lists DataQ's predefined labels: Human, Head, Car,
+Truck, Bus, Bike, Vehicle, Other, LicensePlate, Animal, Hat, Helmet, Bag,
+Trailer, and Unknown. The same list is used in the status API and MQTT connect
+metadata, even when the DataHub subscription is unavailable. These are filter
+choices, not a camera capability list; actual detections depend on the camera
+and firmware.
+
+Run the initialization regression test with
+`node --test scripts/test_detection_labels.js scripts/test_datahub_topic.js scripts/test_package_identity.js`
+(Node.js 18+ and a C compiler).
+Run the overlay tests with `node --test scripts/test_overlay.js` and the realtime feed tests with `node --test scripts/test_realtime_stream.js`.
+Run the occupancy mode tests with `node --test scripts/test_occupancy.js`.
+Run the path publishing tests with `node --test scripts/test_path_publishing.js`.
+Run the dashboard test with `node --test scripts/test_occupancy_dashboard.js`
+and the in-memory history test with:
+
+```sh
+cc -std=c99 -Wall -Wextra -Werror scripts/test_occupancy_history.c \
+  app/OccupancyHistory.c app/cJSON.c -lpthread -lm -o /tmp/dataq-occupancy-history-test
+/tmp/dataq-occupancy-history-test
+```
+
+For the detection-processing tests, install the GLib and FastCGI development
+headers and run:
+
+```sh
+cc -std=gnu11 -ffunction-sections -fdata-sections $(pkg-config --cflags glib-2.0) \
+  scripts/test_detection_processing.c app/cJSON.c -Wl,--gc-sections \
+  $(pkg-config --libs glib-2.0) -lfcgi -lm -o /tmp/dataq-detection-test
+/tmp/dataq-detection-test
+```
+
+For the DataHub frame regression, use the SDK's DataHub headers and native GLib:
+
+```sh
+cc -std=gnu11 -ffunction-sections -fdata-sections -I/path/to/sdk/usr/include \
+  $(pkg-config --cflags glib-2.0) scripts/test_datahub_processing.c app/cJSON.c \
+  -Wl,--gc-sections $(pkg-config --libs glib-2.0) -lm -o /tmp/dataq-datahub-test
+/tmp/dataq-datahub-test
+```
+
 ### Coordinate System
 - Relative coordinates [0...1000][0...1000] (Aspect ratio independent)
 - Origin: Top-left corner
@@ -316,7 +307,7 @@ MQTT Heartbeat published every 15 minutes
 | **x, y, w, h** | `int` (pixels) | Bounding box rectangle: top‑left `(x,y)` position and box size `(w,h)`. Used to draw boxes in UIs or compute relative object size. |
 | **cx, cy** | `int` (pixels, normalized 0–1000 optional) | Object’s positional anchor point (center or bottom‑center). Used for tracking paths, heat maps, and trajectory analyses. |
 | **dx, dy** | `int` (pixels or normalized units) | Net displacement `(current − initial)` in X and Y directions. Indicates travel direction: `dx > 0 = right`, `dy > 0 = down`. Useful for direction/flow detection. |
-| **birth**  | `int` (epoch seconds/milliseconds) | Timestamp when the object first appeared. Used for age/duration calculations. |
+| **birth**  | `int` (Unix epoch milliseconds) | Timestamp when the object first appeared. Used for age/duration calculations. |
 | **bx, by** | `int` (pixels) | Position coordinates where the object first entered the scene. Can be used for entry‑point analysis. |
 | **age**    | `float` (seconds) | Time since first detection. Key metric for dwell time, stay duration, and filtering short vs long presence. |
 | **idle**   | `float` (seconds) | How long the object has been stationary (resets on movement). Supports use cases like idle vehicle/person detection, abandoned luggage, or loitering alerts. |
@@ -324,7 +315,7 @@ MQTT Heartbeat published every 15 minutes
 | **speed**  | `float`| The speed is distance/age and represents %movement of the view / seconds |
 | **maxSpeed**  | `float`| The highest speed detected of the object |
 | **confidence** | `int` (0–100) | Detection confidence score. Use thresholding to discard low-confidence objects and minimize false positives. |
-| **timestamp**  | `int` (epoch seconds/milliseconds) | Last frame time where the object was seen. Useful for synchronization and gap detection. |
+| **timestamp**  | `int` (Unix epoch milliseconds) | Last frame time where the object was seen, or report time for occupancy and images. Useful for synchronization and gap detection. |
 | **color, color2** | `string` (label) | Primary and secondary detected color labels (e.g., `"red"`, `"blue"`). Helps with descriptive analytics (red car, blue shirt). May be `null` if unavailable. |
 | **anomaly**   | `string` (Reason) | Only included if the anomaly service detected anomaly in Tracker or paths |
 | **path**   | `array` of objects | Sequence of position and dwell samples. Each entry contains `{x, y, d, lat?, lon?}`. Use to reconstruct trajectories, heatmaps, or identify where objects dwell most. |
@@ -452,18 +443,9 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 
 ## MQTT Configuration
 
-### Broker Setup Options
-- [Mosquitto](https://mosquitto.org/)  
-  Add the following to your mosquitto.conf
-  ```
-  listener 1884
-  protocol websockets
-  ```
-- [Node-RED AEDES](https://flows.nodered.org/node/node-red-contrib-aedes)  
-  Bind WS port 1884 in the AEDES settings
-
 ### Requirements
-- WebSocket support for data visualization in the user interface
+- MQTT broker configuration is only required when publishing data to external consumers.
+  Browser visualization does not require MQTT or a WebSocket-enabled broker.
 
 
 > **Note**: This ACAP deprecates and replaces SIMQTT, ObjectTracker, ObjectPath and Occupancy  
@@ -473,7 +455,41 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 
 ## History
 
-ls -l
+### 4.0.0
+
+- Renames the package to `dataq`; see the breaking-change notice above. The reason is for preparing for OS13 that does not allow names including capitol letters.
+- Streams live visualizations directly to the browser using SSE, independently of MQTT.
+- Adds settings download and upload on the Advanced page.
+- Includes the inactive-overlay filter, label-filter preservation, tracker lifecycle fixes, and missing maximum-height default.
+- Detection and tracker confidence now retain the highest observed score; their distance is rounded to a whole percent.
+- Detection settings remain visible beside a responsive video view, and the label filter uses a fixed list independent of VOD metadata.
+- Applies confidence, class, area, exclusion-zone and size filters continuously;
+  filtered objects are removed from detections and visualizations, with a final
+  inactive tracker update using the last accepted state.
+- Occupancy ignores Detections Max Idle in both reporting modes, preserves its
+  own object age, and excludes moving objects from stationary-only raw counts.
+  Existing movement thresholds, hold-down and periodic averaging are retained.
+- Separates Occupancy monitoring from area editing: latest reported values and
+  timestamps at the top, video without detection overlays for area settings,
+  and today's graph at the bottom with a fixed 00:00–00:00 browser-local axis.
+- Adds in-memory occupancy report history for up to 24 hours and 8,192 reports,
+  independent of MQTT publishing and browser connections; history clears on
+  application restart.
+- Adds `periodic` and `count` to occupancy reports and history: the interval
+  in minutes or `null` for on-change, and `"All"`, `"Moving"`, `"Stationary"`
+  or `null` when neither motion type is selected.
+- Publishes DataQ-generated timestamps as whole Unix epoch milliseconds.
+- Stops the build script on errors instead of continuing to package extraction.
+- Filters completed paths after stitching: requires at least 3 sampled positions
+  and net displacement of at least 150 coordinate units (15% of the view).
+  Published path distance is rounded to an integer, including stitched paths.
+
+### 3.3.1 Oct 18, 2026
+
+**Detection label inventory**
+- Fetch VOD detector labels before starting the detection subscription, so a
+  subscription failure no longer hides the available label filter choices.
+
 
 ### 3.3.0 Jun 23, 2026
 

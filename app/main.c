@@ -32,6 +32,8 @@
 #include "ObjectDetection.h"
 #include "GeoSpace.h"
 #include "Stitch.h"
+#include "RealtimeStream.h"
+#include "OccupancyHistory.h"
 // VOD.h removed - label list sourced from ObjectDetection_Labels()
 
 #define APP_PACKAGE "dataq"
@@ -94,19 +96,21 @@ static guint   g_periodic_timer_id  = 0;
 static int     g_occ_periodic       = 0;     /* 0 = on_change, 1 = periodic */
 static int     g_occ_interval_sec   = 300;   /* default 5 min               */
 
+static void Main_Publish_JSON(const char *topic, cJSON *payload, int qos,
+                              int retained, int publish_to_mqtt) {
+    if (publish_to_mqtt)
+        MQTT_Publish_JSON(topic, payload, qos, retained);
+    else
+        MQTT_Publish_JSON_StreamOnly(topic, payload);
+}
 
 cJSON* ProcessPaths(cJSON* tracker) {
     if (!PathCache)
         PathCache = cJSON_CreateObject();
 
-    cJSON* id_item = cJSON_GetObjectItem(tracker, "id");
-    char id[64];
-    if (cJSON_IsString(id_item) && id_item->valuestring)
-        snprintf(id, sizeof(id), "%s", id_item->valuestring);
-    else if (cJSON_IsNumber(id_item))
-        snprintf(id, sizeof(id), "%d", id_item->valueint);
-    else
-        return 0;
+    const char* id = cJSON_GetObjectItem(tracker, "id") ?
+                     cJSON_GetObjectItem(tracker, "id")->valuestring : 0;
+    if (!id) return 0;
 
     const char* class = cJSON_GetObjectItem(tracker, "class") ?
                         cJSON_GetObjectItem(tracker, "class")->valuestring : 0;
@@ -119,13 +123,11 @@ cJSON* ProcessPaths(cJSON* tracker) {
                      cJSON_GetObjectItem(tracker, "confidence")->valueint : 0;
     if (!confidence) return 0;
 
-    double age = cJSON_GetObjectItem(tracker, "age") ?
-                 cJSON_GetObjectItem(tracker, "age")->valuedouble : 0;
-    if (!age) return 0;
-
-    double distance = cJSON_GetObjectItem(tracker, "distance") ?
-                      cJSON_GetObjectItem(tracker, "distance")->valuedouble : 0;
-    if (!distance) return 0;
+    cJSON* ageItem = cJSON_GetObjectItem(tracker, "age");
+    cJSON* distanceItem = cJSON_GetObjectItem(tracker, "distance");
+    if (!cJSON_IsNumber(ageItem) || !cJSON_IsNumber(distanceItem)) return 0;
+    double age = ageItem->valuedouble;
+    double distance = distanceItem->valuedouble;
 
     // Get timestamps from tracker (passed from ObjectDetection.c)
     double currentTimestamp = cJSON_GetObjectItem(tracker, "timestamp") ?
@@ -165,7 +167,7 @@ cJSON* ProcessPaths(cJSON* tracker) {
                           cJSON_GetObjectItem(tracker, "birth")->valuedouble : currentTimestamp;
         cJSON_AddNumberToObject(path, "timestamp", birthTime);
         cJSON_AddNumberToObject(path, "dwell", 0);
-        cJSON_AddItemToObject(path, "id", cJSON_Duplicate(id_item, 1));
+        cJSON_AddStringToObject(path, "id", id);
 
         cJSON* face = cJSON_GetObjectItem(tracker, "face");
         if (face) cJSON_AddBoolToObject(path, "face", cJSON_IsTrue(face));
@@ -195,18 +197,21 @@ cJSON* ProcessPaths(cJSON* tracker) {
         cJSON* cxNew = cJSON_GetObjectItem(tracker, "cx");
         cJSON* cyNew = cJSON_GetObjectItem(tracker, "cy");
         if (!cxNew || !cyNew) return 0;
-        double clat = 0, clon = 0;
-        int geo_success_current = GeoSpace_transform(cxNew->valueint, cyNew->valueint, &clat, &clon);
-        cJSON* pos2 = cJSON_CreateObject();
-        cJSON_AddNumberToObject(pos2, "x", cxNew->valuedouble);
-        cJSON_AddNumberToObject(pos2, "y", cyNew->valuedouble);
-        cJSON_AddNumberToObject(pos2, "d", 0);  // Will be updated on next tracker update
-        cJSON_AddNumberToObject(pos2, "t", currentTimestamp / 1000.0);  // Epoch seconds for stitch matching
-        if (geo_success_current) {
-            cJSON_AddNumberToObject(pos2, "lat", round(clat * 1e6) / 1e6);
-            cJSON_AddNumberToObject(pos2, "lon", round(clon * 1e6) / 1e6);
+        if (!bxItem || !byItem || cxNew->valuedouble != bxItem->valuedouble ||
+            cyNew->valuedouble != byItem->valuedouble) {
+            double clat = 0, clon = 0;
+            int geo_success_current = GeoSpace_transform(cxNew->valueint, cyNew->valueint, &clat, &clon);
+            cJSON* pos2 = cJSON_CreateObject();
+            cJSON_AddNumberToObject(pos2, "x", cxNew->valuedouble);
+            cJSON_AddNumberToObject(pos2, "y", cyNew->valuedouble);
+            cJSON_AddNumberToObject(pos2, "d", 0);
+            cJSON_AddNumberToObject(pos2, "t", currentTimestamp / 1000.0);
+            if (geo_success_current) {
+                cJSON_AddNumberToObject(pos2, "lat", round(clat * 1e6) / 1e6);
+                cJSON_AddNumberToObject(pos2, "lon", round(clon * 1e6) / 1e6);
+            }
+            cJSON_AddItemToArray(pathArr, pos2);
         }
-        cJSON_AddItemToArray(pathArr, pos2);
 
         cJSON_AddItemToObject(path, "path", pathArr);
         cJSON_AddItemToObject(PathCache, id, path);
@@ -241,7 +246,7 @@ cJSON* ProcessPaths(cJSON* tracker) {
         cJSON* pathArr = cJSON_GetObjectItem(path, "path");
         int pathLen = cJSON_GetArraySize(pathArr);
 
-        if (pathLen >= 2) {
+        if (pathLen >= 1) {
             // Update the LAST position's duration — this is where the object WAS
             // between the previous tracker event and this new movement event
             cJSON* lastPos = cJSON_GetArrayItem(pathArr, pathLen - 1);
@@ -292,12 +297,33 @@ cJSON* ProcessPaths(cJSON* tracker) {
         cJSON* pathArr = cJSON_GetObjectItem(path, "path");
         int pathLen = cJSON_GetArraySize(pathArr);
 
-        if (pathLen > 1) {
+        if (pathLen > 0) {
             // FIX #1: Calculate LAST position's duration
             // This is the final position where object was when it exited
             cJSON* last = cJSON_GetArrayItem(pathArr, pathLen - 1);
             double finalDuration = (currentTimestamp - previousTimestamp) / 1000.0; // Convert ms to seconds
             cJSON_ReplaceItemInObject(last, "d", cJSON_CreateNumber(finalDuration));
+
+            cJSON* cx = cJSON_GetObjectItem(tracker, "cx");
+            cJSON* cy = cJSON_GetObjectItem(tracker, "cy");
+            cJSON* lastX = cJSON_GetObjectItem(last, "x");
+            cJSON* lastY = cJSON_GetObjectItem(last, "y");
+            if (cJSON_IsNumber(cx) && cJSON_IsNumber(cy) &&
+                cJSON_IsNumber(lastX) && cJSON_IsNumber(lastY) &&
+                (cx->valuedouble != lastX->valuedouble || cy->valuedouble != lastY->valuedouble)) {
+                cJSON* pos = cJSON_CreateObject();
+                cJSON_AddNumberToObject(pos, "x", cx->valuedouble);
+                cJSON_AddNumberToObject(pos, "y", cy->valuedouble);
+                cJSON_AddNumberToObject(pos, "d", 0);
+                cJSON_AddNumberToObject(pos, "t", currentTimestamp / 1000.0);
+                double lat = 0, lon = 0;
+                if (GeoSpace_transform(cx->valueint, cy->valueint, &lat, &lon)) {
+                    cJSON_AddNumberToObject(pos, "lat", round(lat * 1e6) / 1e6);
+                    cJSON_AddNumberToObject(pos, "lon", round(lon * 1e6) / 1e6);
+                }
+                cJSON_AddItemToArray(pathArr, pos);
+                pathLen++;
+            }
 
             // Calculate final dwell = max time spent at any single sampled position
             double maxDwell = 0.0;
@@ -315,6 +341,8 @@ cJSON* ProcessPaths(cJSON* tracker) {
             // Ensures path properties match final tracker state
             cJSON_ReplaceItemInObject(path, "age", cJSON_CreateNumber(age));
             cJSON_ReplaceItemInObject(path, "distance", cJSON_CreateNumber(distance));
+            cJSON_ReplaceItemInObject(path, "dx", cJSON_Duplicate(cJSON_GetObjectItem(tracker, "dx"), 1));
+            cJSON_ReplaceItemInObject(path, "dy", cJSON_Duplicate(cJSON_GetObjectItem(tracker, "dy"), 1));
 
             // Update other final metadata
             cJSON* pathAnomalyItem = cJSON_GetObjectItem(tracker, "anomaly");
@@ -622,18 +650,16 @@ void Tracker_Data(cJSON *tracker, int timer) {
 
 	Check_Anomaly( tracker );
 
-    if (publishPath && !timer && tracker)
+    if (!timer && tracker)
 		Stitch_Path(ProcessPaths(tracker));
 
     cJSON_DeleteItemFromObject(tracker, "previousTimestamp");
     cJSON_DeleteItemFromObject(tracker, "maxIdle");
 
-    if (publishTracker) {
-        snprintf(topic, sizeof(topic), "tracker/%s", ACAP_DEVICE_Prop("serial"));
-        MQTT_Publish_JSON(topic, tracker, 0, 0);
-    }
+    snprintf(topic, sizeof(topic), "tracker/%s", ACAP_DEVICE_Prop("serial"));
+    Main_Publish_JSON(topic, tracker, 0, 0, publishTracker);
 
-    if (publishGeospace && ACAP_STATUS_Bool("geospace", "active")) {
+    if (ACAP_STATUS_Bool("geospace", "active")) {
         cJSON* geoCx = cJSON_GetObjectItem(tracker, "cx");
         cJSON* geoCy = cJSON_GetObjectItem(tracker, "cy");
         if (!geoCx || !geoCy) goto skip_geospace;
@@ -645,8 +671,7 @@ void Tracker_Data(cJSON *tracker, int timer) {
         if (geo_ok || !is_active) {
             cJSON* geospaceObject = cJSON_CreateObject();
             cJSON* geoId = cJSON_GetObjectItem(tracker, "id");
-            if (geoId && (cJSON_IsString(geoId) || cJSON_IsNumber(geoId)))
-                cJSON_AddItemToObject(geospaceObject, "id", cJSON_Duplicate(geoId, 1));
+            if (geoId && geoId->valuestring) cJSON_AddStringToObject(geospaceObject, "id", geoId->valuestring);
             if (geoActive) cJSON_AddItemToObject(geospaceObject, "active", cJSON_Duplicate(geoActive, 1));
             if (geo_ok) {
                 cJSON_AddNumberToObject(geospaceObject, "lat", round(lat * 1e6) / 1e6);
@@ -664,7 +689,7 @@ void Tracker_Data(cJSON *tracker, int timer) {
                 if (geoDistance) cJSON_AddNumberToObject(geospaceObject, "distance", geoDistance->valuedouble);
             }
             snprintf(topic, sizeof(topic), "geospace/%s", ACAP_DEVICE_Prop("serial"));
-            MQTT_Publish_JSON(topic, geospaceObject, 0, 0);
+            Main_Publish_JSON(topic, geospaceObject, 0, 0, publishGeospace);
             cJSON_Delete(geospaceObject);
         }
     }
@@ -681,12 +706,28 @@ void Publish_Path( cJSON* path ){
 		cJSON_Delete(path);
 		return;
 	}
+    cJSON* dx = cJSON_GetObjectItem(path, "dx");
+    cJSON* dy = cJSON_GetObjectItem(path, "dy");
+    if (!cJSON_IsNumber(dx) || !cJSON_IsNumber(dy) ||
+        !isfinite(dx->valuedouble) || !isfinite(dy->valuedouble)) {
+        LOG_WARN("%s: Invalid path displacement\n", __func__);
+        cJSON_Delete(path);
+        return;
+    }
+    if (hypot(dx->valuedouble, dy->valuedouble) < 150.0) {
+        cJSON_Delete(path);
+        return;
+    }
+    cJSON* distance = cJSON_GetObjectItem(path, "distance");
+    if (cJSON_IsNumber(distance)) {
+        cJSON_SetNumberValue(distance, floor(distance->valuedouble + 0.5));
+    }
 	// Strip internal 't' timestamps from path points (used for stitching, not needed in published data)
 	for (cJSON* pt = pathArray->child; pt != NULL; pt = pt->next)
 		cJSON_DeleteItemFromObject(pt, "t");
     char topic[128];
 	snprintf(topic, sizeof(topic), "path/%s", ACAP_DEVICE_Prop("serial"));
-	MQTT_Publish_JSON(topic, path, 0, 0);
+	Main_Publish_JSON(topic, path, 0, 0, publishPath);
 
     cJSON* statusPaths = ACAP_STATUS_Object("detections", "paths");
 	if (statusPaths) {
@@ -715,52 +756,48 @@ static int point_in_polygon(int px, int py, int* xs, int* ys, int n) {
     return inside;
 }
 
-/*
- * Build a raw per-label counter from the tracker list.
- * Only labels with a non-zero count are present in the result.
- * If poly_n >= 3, only detections whose COG is inside the polygon are counted.
- */
+static int occupancy_accepts(cJSON* det, cJSON* labels, int stationary, int moving,
+                             double ageThreshold, double idleThreshold,
+                             int* poly_x, int* poly_y, int poly_n) {
+    if (!det) return 0;
+    cJSON* clsItem = cJSON_GetObjectItem(det, "class");
+    cJSON* ageItem = cJSON_GetObjectItem(det, "age");
+    cJSON* idleItem = cJSON_GetObjectItem(det, "idle");
+    if (!clsItem || !clsItem->valuestring || !ageItem || !idleItem) return 0;
+    if (labels) {
+        int found = 0;
+        for (cJSON* lbl = labels->child; lbl; lbl = lbl->next)
+            if (lbl->valuestring && strcmp(lbl->valuestring, clsItem->valuestring) == 0)
+                { found = 1; break; }
+        if (!found) return 0;
+    }
+    if (poly_n >= 3) {
+        cJSON* cxItem = cJSON_GetObjectItem(det, "cx");
+        cJSON* cyItem = cJSON_GetObjectItem(det, "cy");
+        if (!cxItem || !cyItem ||
+            !point_in_polygon(cxItem->valueint, cyItem->valueint, poly_x, poly_y, poly_n))
+            return 0;
+    }
+    double age = ageItem->valuedouble;
+    double idle = idleItem->valuedouble;
+    int currently_moving = cJSON_IsTrue(cJSON_GetObjectItem(det, "moving"));
+    int is_moving = (age >= ageThreshold) && (currently_moving || idle < idleThreshold);
+    int is_stationary = (age >= ageThreshold) && !currently_moving && (idle >= idleThreshold);
+    return (moving && is_moving) || (stationary && is_stationary);
+}
+
 static cJSON* build_raw_counter(cJSON* list, cJSON* labels,
                                 int stationary, int moving,
                                 double ageThreshold, double idleThreshold,
                                 int* poly_x, int* poly_y, int poly_n) {
     cJSON* counter = cJSON_CreateObject();
-
     int listSize = cJSON_GetArraySize(list);
     for (int i = 0; i < listSize; i++) {
         cJSON* det = cJSON_GetArrayItem(list, i);
-        if (!det) continue;
-        cJSON* clsItem  = cJSON_GetObjectItem(det, "class");
-        cJSON* ageItem  = cJSON_GetObjectItem(det, "age");
-        cJSON* idleItem = cJSON_GetObjectItem(det, "idle");
-        cJSON* cxItem   = cJSON_GetObjectItem(det, "cx");
-        cJSON* cyItem   = cJSON_GetObjectItem(det, "cy");
-        if (!clsItem || !clsItem->valuestring || !ageItem || !idleItem) continue;
-
-        /* Only count labels in the allowed set (labels is a JSON array) */
-        if (labels) {
-            int found = 0;
-            for (cJSON* lbl = labels->child; lbl; lbl = lbl->next)
-                if (lbl->valuestring && strcmp(lbl->valuestring, clsItem->valuestring) == 0)
-                    { found = 1; break; }
-            if (!found) continue;
-        }
-
-        /* Polygon filter (COG must be inside) */
-        if (poly_n >= 3) {
-            if (!cxItem || !cyItem) continue;
-            if (!point_in_polygon(cxItem->valueint, cyItem->valueint,
-                                  poly_x, poly_y, poly_n))
-                continue;
-        }
-
-        double age  = ageItem->valuedouble;
-        double idle = idleItem->valuedouble;
-        int is_moving     = (age >= ageThreshold) && (idle < idleThreshold);
-        int is_stationary = (age >= ageThreshold) && (idle >= idleThreshold);
-        if (!((moving && is_moving) || (stationary && is_stationary)))
+        if (!occupancy_accepts(det, labels, stationary, moving, ageThreshold, idleThreshold,
+                               poly_x, poly_y, poly_n))
             continue;
-
+        cJSON* clsItem = cJSON_GetObjectItem(det, "class");
         cJSON* curr = cJSON_GetObjectItem(counter, clsItem->valuestring);
         if (curr)
             curr->valuedouble += 1.0;
@@ -964,6 +1001,7 @@ static void Occupancy_Load_Areas(void) {
     cJSON* areas = cJSON_GetObjectItem(occupancy, "areas");
     if (!areas || !cJSON_IsArray(areas)) {
         /* No areas — init fallback accumulator and possibly schedule periodic timer */
+        OccupancyHistory_SetAreas(NULL, 0);
         g_fallback_acc_sum = cJSON_CreateObject();
         if (g_occ_periodic)
             g_periodic_timer_id = g_timeout_add_seconds(g_occ_interval_sec, periodic_occupancy_cb, NULL);
@@ -1014,6 +1052,11 @@ static void Occupancy_Load_Areas(void) {
     g_fallback_acc_sum   = cJSON_CreateObject();
     g_fallback_acc_count = 0;
 
+    const char *area_names[MAX_AREAS];
+    for (int i = 0; i < g_area_count; i++)
+        area_names[i] = g_areas[i].name;
+    OccupancyHistory_SetAreas(area_names, (size_t)g_area_count);
+
     /* Schedule periodic publish timer if requested */
     if (g_occ_periodic)
         g_periodic_timer_id = g_timeout_add_seconds(g_occ_interval_sec, periodic_occupancy_cb, NULL);
@@ -1029,18 +1072,43 @@ static void Occupancy_Load_Areas(void) {
  */
 static void publish_occupancy(const char* area_name, cJSON* counter, double now) {
     char topic[256];
+    cJSON* settings = ACAP_Get_Config("settings");
+    cJSON* occ = settings ? cJSON_GetObjectItem(settings, "occupancy") : NULL;
+    if (!occ) {
+        LOG_WARN("Cannot publish occupancy without occupancy settings\n");
+        return;
+    }
+    int moving = cJSON_IsTrue(cJSON_GetObjectItem(occ, "moving"));
+    int stationary = cJSON_IsTrue(cJSON_GetObjectItem(occ, "stationary"));
     cJSON* payload = cJSON_CreateObject();
-    if (area_name)
-        cJSON_AddStringToObject(payload, "area", area_name);
-    cJSON_AddItemToObject(payload, "occupancy", cJSON_Duplicate(counter, 1));
-    cJSON_AddNumberToObject(payload, "timestamp", now);
+    cJSON* counter_copy = cJSON_Duplicate(counter, 1);
+    if (!payload || !counter_copy ||
+        !cJSON_AddItemToObject(payload, "occupancy", counter_copy)) {
+        LOG_WARN("Cannot allocate occupancy payload\n");
+        cJSON_Delete(counter_copy);
+        cJSON_Delete(payload);
+        return;
+    }
+    if ((area_name && !cJSON_AddStringToObject(payload, "area", area_name)) ||
+        !cJSON_AddNumberToObject(payload, "timestamp", now) ||
+        !(g_occ_periodic ? cJSON_AddNumberToObject(payload, "periodic", g_occ_interval_sec / 60)
+                         : cJSON_AddNullToObject(payload, "periodic")) ||
+        !((moving || stationary)
+          ? cJSON_AddStringToObject(payload, "count",
+                                    moving && stationary ? "All" : moving ? "Moving" : "Stationary")
+          : cJSON_AddNullToObject(payload, "count"))) {
+        LOG_WARN("Cannot allocate occupancy payload\n");
+        cJSON_Delete(payload);
+        return;
+    }
+    OccupancyHistory_Record(payload);
     if (area_name)
         snprintf(topic, sizeof(topic), "occupancy/%s/%s",
                  ACAP_DEVICE_Prop("serial"), area_name);
     else
         snprintf(topic, sizeof(topic), "occupancy/%s",
                  ACAP_DEVICE_Prop("serial"));
-    MQTT_Publish_JSON(topic, payload, 0, 0);
+    Main_Publish_JSON(topic, payload, 0, 0, publishOccupancy);
     cJSON_Delete(payload);
 }
 
@@ -1158,23 +1226,21 @@ static void ProcessOccupancy(cJSON* list) {
 
 int lasty_detections_was_empty = 0;
 
-void Detections_Data(cJSON *list) {
+void Detections_Data(cJSON *list, cJSON *occupancy_list) {
     char topic[128];
-    if (publishDetections) {
-        if (cJSON_GetArraySize(list) > 0 || !lasty_detections_was_empty) {
-            snprintf(topic, sizeof(topic), "detections/%s", ACAP_DEVICE_Prop("serial"));
-            cJSON* payload = cJSON_CreateObject();
-            cJSON_AddItemReferenceToObject(payload, "list", list);
-            MQTT_Publish_JSON(topic, payload, 0, 0);
-            cJSON_Delete(payload);
-        }
+    if (cJSON_GetArraySize(list) > 0 || !lasty_detections_was_empty) {
+        snprintf(topic, sizeof(topic), "detections/%s", ACAP_DEVICE_Prop("serial"));
+        cJSON* payload = cJSON_CreateObject();
+        cJSON_AddItemReferenceToObject(payload, "list", list);
+        Main_Publish_JSON(topic, payload, 0, 0, publishDetections);
+        cJSON_Delete(payload);
     }
     lasty_detections_was_empty = cJSON_GetArraySize(list) == 0;
 
-    if (publishOccupancy)
-        ProcessOccupancy(list);
+    ProcessOccupancy(occupancy_list);
 
     cJSON_Delete(list);
+    cJSON_Delete(occupancy_list);
 }
 
 void Event_Callback(cJSON *event, void* userdata) {
@@ -1184,13 +1250,6 @@ void Event_Callback(cJSON *event, void* userdata) {
     cJSON* settings = ACAP_Get_Config("settings");
     if (!settings)
         return;
-    cJSON* publish = cJSON_GetObjectItem(settings, "publish");
-    if (!publish)
-        return;
-
-    if (!cJSON_GetObjectItem(publish, "events") || cJSON_GetObjectItem(publish, "events")->type != cJSON_True)
-        return;
-
     cJSON* eventTopic = cJSON_DetachItemFromObject(event, "event");
     if (!eventTopic)
         return;
@@ -1226,7 +1285,7 @@ void Event_Callback(cJSON *event, void* userdata) {
     char topic[256];
     snprintf(topic, sizeof(topic), "event/%s/%s", ACAP_DEVICE_Prop("serial"), eventTopic->valuestring);
     cJSON_Delete(eventTopic);
-    MQTT_Publish_JSON(topic, event, 0, 0);
+    Main_Publish_JSON(topic, event, 0, 0, publishEvents);
 }
 
 /* ------------------------------------------------------------------
@@ -1476,6 +1535,21 @@ static gboolean signal_handler(gpointer user_data) {
     return G_SOURCE_REMOVE;
 }
 
+static void HTTP_OccupancyHistory(const ACAP_HTTP_Response response, const ACAP_HTTP_Request request) {
+    const char *method = ACAP_HTTP_Get_Method(request);
+    if (!method || strcmp(method, "GET") != 0) {
+        ACAP_HTTP_Respond_Error(response, method ? 405 : 400, "Use GET");
+        return;
+    }
+    cJSON *history = OccupancyHistory_Snapshot(ACAP_DEVICE_Timestamp());
+    if (!history) {
+        ACAP_HTTP_Respond_Error(response, 500, "Failed to create occupancy history");
+        return;
+    }
+    ACAP_HTTP_Respond_JSON(response, history);
+    cJSON_Delete(history);
+}
+
 static void HTTP_ObjectDetections(const ACAP_HTTP_Response response, const ACAP_HTTP_Request request) {
     const char *method = ACAP_HTTP_Get_Method(request);
     if (!method) {
@@ -1570,15 +1644,6 @@ void HandleVersionUpdateConfigurations(cJSON* settings) {
         cJSON_AddNumberToObject(scene, "maxIdle", 0);
     if (!cJSON_GetObjectItem(scene, "tracker_confidence"))
         cJSON_AddTrueToObject(scene, "tracker_confidence");
-    if (!cJSON_GetObjectItem(scene, "staticObjectsExperimental"))
-        cJSON_AddFalseToObject(scene, "staticObjectsExperimental");
-    if (!cJSON_GetObjectItem(scene, "dataHubTopic"))
-        cJSON_AddStringToObject(scene, "dataHubTopic",
-            cJSON_IsTrue(cJSON_GetObjectItem(scene, "staticObjectsExperimental"))
-                ? "com.axis.scene.frame.experimental.static.v0"
-                : "com.axis.scene.frame.v1");
-    if (!cJSON_GetObjectItem(scene, "staticObjectMinAge"))
-        cJSON_AddNumberToObject(scene, "staticObjectMinAge", 1.0);
     if (!cJSON_GetObjectItem(scene, "hanging_objects"))
         cJSON_AddNumberToObject(scene, "hanging_objects", 5);
 
@@ -1635,7 +1700,10 @@ int main(void) {
     LOG("------ Starting ACAP Service ------\n");
 
     cJSON* settings = ACAP_Init(APP_PACKAGE, Settings_Updated_Callback);
+    OccupancyHistory_Init(ACAP_DEVICE_Timestamp());
     HandleVersionUpdateConfigurations(settings);
+    if (!RealtimeStream_Init())
+        LOG_WARN("Realtime SSE did not start\n");
 
     ACAP_STATUS_SetObject("detections", "paths", cJSON_CreateArray());
 
@@ -1677,6 +1745,7 @@ int main(void) {
 
 	ACAP_EVENTS_Add_Event("anomaly", "DataQ: Anomaly", 1);
     ACAP_HTTP_Node("objectdetections", HTTP_ObjectDetections);
+    ACAP_HTTP_Node("occupancyhistory", HTTP_OccupancyHistory);
     main_loop = g_main_loop_new(NULL, FALSE);
     GSource *signal_source = g_unix_signal_source_new(SIGTERM);
     if (signal_source) {
@@ -1694,9 +1763,10 @@ int main(void) {
     LOG("Terminating and cleaning up %s\n", APP_PACKAGE);
     Main_MQTT_Status(MQTT_DISCONNECTING);
     ObjectDetection_Shutdown();
-    LOG("Object detection cleanup complete\n");
     MQTT_Cleanup();
-    LOG("MQTT cleanup complete\n");
+    RealtimeStream_Cleanup();
+    ACAP_Cleanup();
+    OccupancyHistory_Cleanup();
     closelog();
     return 0;
 }

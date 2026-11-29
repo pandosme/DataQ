@@ -10,7 +10,7 @@
   <script src="js/jquery-3.7.1.min.js"></script>
   <script src="js/bootstrap.bundle.min.js"></script>
   <script src="js/media-stream-player.min.js"></script>
-  <script src="js/paho-mqtt-min.js"></script>
+  <script src="js/realtime.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/9.4.4/math.js"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
@@ -65,7 +65,7 @@
 								<input type="checkbox" id="pageToggle">
 								<span class="slider round"></span>
 							</label>
-							<span class="switch-label">Publish Geospace</span>
+							<span class="switch-label">Publish to MQTT</span>
 						</div>
 						<div id="connectionStatus" class="connection-status">
 							<span id="statusMessage">Connected</span>
@@ -162,9 +162,6 @@ var width = 800;
 var height = 450;
 var forcePublish = false;
 
-let MQTT_Client = null;
-const mqttReconnectInterval = 5000;
-
 function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, function(ch) {
         return {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[ch];
@@ -220,10 +217,8 @@ async function loadAppConfig() {
 
 		// Initialize switch state from settings
 		const toggle = document.getElementById('pageToggle');
-		const content = document.getElementById('locationContent');
 
 		toggle.checked = App.settings.publish.geospace;
-		content.classList.toggle('hidden', !App.settings.publish.geospace);
 
 		toggle.addEventListener('change', async function() {
 			try {
@@ -242,8 +237,6 @@ async function loadAppConfig() {
                     }
                 });
 
-				// Show/hide content
-				content.classList.toggle('hidden', !this.checked);
 			} catch (error) {
 				console.error('Failed to update setting:', error);
 				// Revert the toggle if saving failed
@@ -252,14 +245,7 @@ async function loadAppConfig() {
 			}
 		});
         initializeVideo();
-		if( App.status.mqtt.connected ) {
-			ConnectWebSocketClient();
-		} else {
-			setTimeout(() => {
-				updateConnectionStatus('disconnected');
-				showToast("DataQ is not connected to a broker.  Please go to MQTT Settings","warning");
-			}, 100);
-		}
+		connectCameraFeed('geospace', onMessageArrived, updateConnectionStatus);
 		setupResizeHandler();
     } catch (error) {
         showToast("Application config load failed", "danger");
@@ -1069,38 +1055,6 @@ function updateModeUI() {
     $('#' + AppState.currentMode + 'ModeBtn').addClass('active btn-primary');
 }
 
-// MQTT Functions
-function ConnectWebSocketClient() {
-	const clientID = "WS-" + App.manifest.acapPackageConf.setup.appName + "-" + App.device.serial + "-" + Math.floor(Math.random() * 10000);
-	if(MQTT_Client)
-		delete MQTT_Client;
-
-	// Use WSS if page is loaded over HTTPS
-
-	var tls = App.settings.tls;
-	if( location.protocol === 'https:')
-		tls = true;
-	var port = tls?App.settings.WSS_Port:App.settings.WS_Port;
-
-	MQTT_Client = new Paho.MQTT.Client(App.mqtt.address, port, clientID);
-
-	MQTT_Client.onConnectionLost = onConnectionLost;
-	MQTT_Client.onMessageArrived = onMessageArrived;
-	var connectionOptions = {
-		useSSL: tls,
-		timeout: 3,
-		onSuccess: onConnect,
-		onFailure: onFailure
-	};
-
-	if(App.mqtt.user && App.mqtt.user.length)
-		connectionOptions.userName = App.mqtt.user;
-	if(App.mqtt.password && App.mqtt.password.length)
-		connectionOptions.password = App.mqtt.password;
-
-	MQTT_Client.connect(connectionOptions);
-}
-
 function updateConnectionStatus(status) {
     const el = document.getElementById('connectionStatus');
     const msg = document.getElementById('statusMessage');
@@ -1119,29 +1073,6 @@ function updateConnectionStatus(status) {
             msg.textContent = status.charAt(0).toUpperCase() + status.slice(1);
             break;
     }
-}
-
-function onConnect() {
-	updateConnectionStatus('connected');
-	MQTT_Client.subscribe(App.mqtt.preTopic + "/tracker/" + App.device.serial);
-	MQTT_Client.subscribe(App.mqtt.preTopic + "/geospace/" + App.device.serial);
-}
-
-function onFailure(message) {
-	updateConnectionStatus('disconnected');
-	showToast( message.errorMessage + "Check WebSocket connection in MQTT Settings","warning");
-}
-
-function onConnectionLost(responseObject) {
-	if (responseObject.errorCode !== 0) {
-		showToast(responseObject.errorMessage, "warning");
-		updateConnectionStatus('disconnected');
-		// Attempt to reconnect after 5 seconds
-		setTimeout(() => {
-			console.log("Attempting to reconnect...");
-			ConnectWebSocketClient();
-		}, 5000);
-	}
 }
 
 var detections = {};
@@ -1166,7 +1097,6 @@ function onMessageArrived(message) {
 	}
 
 	if( topic === "geospace" ) {
-		if( !App.settings.publish.geospace ) return;
 		if (detection.active ) {
 			if (AppState.trackers.has(detection.id)) {
 				const marker = AppState.trackers.get(detection.id);

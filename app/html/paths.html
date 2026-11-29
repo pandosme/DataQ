@@ -9,7 +9,7 @@
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
     <script src="js/media-stream-player.min.js"></script>
-    <script src="js/paho-mqtt-min.js"></script>
+    <script src="js/realtime.js"></script>
     <script src="js/areaselect.js"></script>
     <style>
         #detections-table tr {
@@ -54,7 +54,7 @@
                                 <input type="checkbox" id="pageToggle">
                                 <span class="slider round"></span>
                             </label>
-                            <span class="switch-label">Publish Paths</span>
+                            <span class="switch-label">Publish to MQTT</span>
                         </div>
                         <div id="connectionStatus" class="connection-status">
                             <span id="statusMessage">Connected</span>
@@ -119,7 +119,6 @@
     </div>
 </div>
 <script>
-let MQTT_Client = 0;
 var app = null;
 var width = 800;
 var height = 450;
@@ -150,10 +149,8 @@ $(document).ready(function() {
             const paddingPercentage = (aspectHeight / aspectWidth) * 100;
 
             const toggle = document.getElementById('pageToggle');
-            const content = document.getElementById('locationContent');
 
             toggle.checked = app.settings.publish.path;
-            content.classList.toggle('hidden', !app.settings.publish.path);
 
             toggle.addEventListener('change', async function() {
                 try {
@@ -170,7 +167,6 @@ $(document).ready(function() {
                             showToast("Settings update failed", 'danger');
                         }
                     });
-                    content.classList.toggle('hidden', !this.checked);
                 } catch (error) {
                     console.error('Failed to update setting:', error);
                     this.checked = !this.checked;
@@ -180,14 +176,7 @@ $(document).ready(function() {
 
             loadStitchSettings(app.settings.stitch);
 
-            if( app.status.mqtt.connected ) {
-                ConnectWebSocketClient();
-            } else {
-                setTimeout(() => {
-                    updateConnectionStatus('disconnected');
-                    showToast("DataQ is not connected to a broker.  Please go to MQTT Settings", "warning");
-                }, 100);
-            }
+            connectCameraFeed('paths', onMessageArrived, updateConnectionStatus);
 
             $('.video-panel').css('padding-top', `${paddingPercentage}%`);
             PlayVideo(aspectRatio, app.settings.scene.rotation );
@@ -220,33 +209,6 @@ $('#copyButton').click(function() {
     });
 });
 
-function ConnectWebSocketClient() {
-    updateConnectionStatus('connecting');
-    const clientID = "WS-" + app.manifest.acapPackageConf.setup.appName + "-" + app.device.serial + "-" + Math.floor(Math.random() * 10000);
-    if(MQTT_Client)
-        delete MQTT_Client;
-
-    var tls = app.settings.tls;
-    if( location.protocol === 'https:')
-        tls = true;
-    var port = tls?app.settings.WSS_Port:app.settings.WS_Port;
-
-    MQTT_Client = new Paho.MQTT.Client(app.mqtt.address, port, clientID);
-    MQTT_Client.onConnectionLost = onConnectionLost;
-    MQTT_Client.onMessageArrived = onMessageArrived;
-    var connectionOptions = {
-        useSSL: tls,
-        timeout: 3,
-        onSuccess: onConnect,
-        onFailure: onFailure
-    };
-    if(app.mqtt.user && app.mqtt.user.length)
-        connectionOptions.userName = app.mqtt.user;
-    if(app.mqtt.password && app.mqtt.password.length)
-        connectionOptions.password = app.mqtt.password;
-    MQTT_Client.connect(connectionOptions);
-}
-
 function updateConnectionStatus(status) {
     const el = document.getElementById('connectionStatus');
     const msg = document.getElementById('statusMessage');
@@ -264,28 +226,6 @@ function updateConnectionStatus(status) {
             el.classList.add('status-connecting');
             msg.textContent = status.charAt(0).toUpperCase() + status.slice(1);
             break;
-    }
-}
-
-function onConnect() {
-    updateConnectionStatus('connected');
-    var topic = app.mqtt.preTopic + "/path/" + app.device.serial;
-    MQTT_Client.subscribe(topic);
-}
-
-function onFailure(message) {
-    updateConnectionStatus('disconnected');
-    showToast( message.errorMessage + "Check WebSocket connection in MQTT Settings","warning");
-}
-
-function onConnectionLost(responseObject) {
-    if (responseObject.errorCode !== 0) {
-        showToast(responseObject.errorMessage, "warning");
-        updateConnectionStatus('disconnected');
-        setTimeout(() => {
-            console.log("Attempting to reconnect...");
-            ConnectWebSocketClient();
-        }, 5000);
     }
 }
 

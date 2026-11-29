@@ -9,6 +9,7 @@ const test = require('node:test');
 const root = path.resolve(__dirname, '..');
 const frame = 'com.axis.scene.frame.v1';
 const experimental = 'com.axis.scene.frame.experimental.static.v0';
+const sceneFrame = 'com.axis.scene.frame.experimental.v0';
 const html = fs.readFileSync(path.join(root, 'app/html/advanced.html'), 'utf8');
 
 function load(scene) {
@@ -16,7 +17,7 @@ function load(scene) {
     const toasts = [];
     const select = {
         value: '',
-        options: [{ value: frame }, { value: experimental }],
+        options: [{ value: sceneFrame }, { value: frame }, { value: experimental }],
         appendChild(option) { this.options.push(option); }
     };
     const status = { textContent: '' };
@@ -36,11 +37,11 @@ function load(scene) {
     return { context, requests, toasts, select, status };
 }
 
-test('GUI contains exactly the two supported frame choices', () => {
+test('GUI contains the supported frame choices', () => {
     const select = html.match(/<select[^>]*id="datahub-topic"[^>]*>([\s\S]*?)<\/select>/);
     assert.ok(select);
     assert.deepEqual([...select[1].matchAll(/<option value="([^"]+)"/g)].map(match => match[1]),
-        [frame, experimental]);
+        [sceneFrame, frame, experimental]);
 });
 
 test('native definition lookup queries only subscribed topics without inventory scans', () => {
@@ -84,8 +85,8 @@ static void log_ddh_error(DHError **error, const char *context) {
 }
 ${source.slice(start, end)}
 int main(void) {
-    const char *choices[] = {"${frame}", "${experimental}"};
-    for (size_t i = 0; i < 2; i++) {
+    const char *choices[] = {"${frame}", "${experimental}", "${sceneFrame}"};
+    for (size_t i = 0; i < 3; i++) {
         selected = choices[i]; lookups = cached = destroyed = 0;
         load_subscribed_topic_definitions();
         assert(lookups == 2 && cached == 2 && destroyed == 2 && errors == 0);
@@ -108,7 +109,7 @@ int main(void) {
 
 test('loads explicit source and migrates legacy experimental selection', () => {
     for (const [scene, expected] of [
-        [{}, frame],
+        [{}, sceneFrame],
         [{ staticObjectsExperimental: true }, experimental],
         [{ dataHubTopic: frame, staticObjectsExperimental: true }, frame],
         [{ dataHubTopic: experimental }, experimental]
@@ -127,7 +128,7 @@ test('loads explicit source and migrates legacy experimental selection', () => {
 });
 
 test('persists each supported topic, keeps scene settings, and reports restart after success', () => {
-    for (const topic of [frame, experimental]) {
+    for (const topic of [frame, experimental, sceneFrame]) {
         const { context, select, requests, toasts } = load({ confidence: 30, ignoreClass: ['Head'] });
         select.value = topic;
         context.saveDataHubTopic();
@@ -179,12 +180,16 @@ test('native adapter selects the topic and rejects unsupported names and live ch
 #define LOG_WARN(...) ((void)0)
 #define DDH_FRAME_TOPIC "${frame}"
 #define DDH_STATIC_FRAME_TOPIC "${experimental}"
+#define DDH_EXPERIMENTAL_FRAME_TOPIC "${sceneFrame}"
 static void *ddh_client;
 static bool static_object_mode;
+static const char *selected_frame_topic;
 ${source.slice(start, end)}
 int main(void) {
     assert(VOD_Set_Topic(DDH_FRAME_TOPIC) && !static_object_mode);
     assert(VOD_Set_Topic(DDH_STATIC_FRAME_TOPIC) && static_object_mode);
+    assert(VOD_Set_Topic(DDH_EXPERIMENTAL_FRAME_TOPIC) && static_object_mode);
+    assert(strcmp(selected_frame_topic, DDH_EXPERIMENTAL_FRAME_TOPIC) == 0);
     assert(!VOD_Set_Topic(NULL) && static_object_mode);
     assert(!VOD_Set_Topic("com.axis.analytics_scene_description") && static_object_mode);
     assert(!VOD_Set_Topic("com.axis.scene.frame.v1#1") && static_object_mode);

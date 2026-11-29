@@ -8,7 +8,6 @@
     <link rel="stylesheet" href="css/app.css">
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
-    <script src="js/paho-mqtt-min.js"></script>
 </head>
 <body>
 <div class="d-flex" id="wrapper">
@@ -118,37 +117,6 @@
                         </div>
                     </div>
                 </div>
-				<div class="col-xxl-4 col-xl-6 mb-4">
-					<div class="card">
-						<div class="card-header">
-							<h5 class="card-title mb-0">WebSocket Connection</h5>
-						</div>
-						<div class="card-body">
-							<p class="text-muted" style="font-size:.85rem">The web UI uses its own MQTT WebSocket client to visualize live data. If accessed over HTTPS, WSS is always used.</p>
-							<div class="form-group">
-								<label for="ws_port">WS Port</label>
-								<input id="ws_port" type="text" class="form-control">
-							</div>
-							<div class="form-group">
-								<label for="wss_port">WSS Port</label>
-								<input id="wss_port" type="text" class="form-control">
-							</div>
-							<div class="form-group">
-								<div class="form-check">
-									<input class="form-check-input" type="checkbox" id="tls">
-									<label class="form-check-label" for="tls">
-										Always use WSS
-									</label>
-								</div>
-							</div>
-							<div class="form-group">
-								<div class="button-container">
-									<button id="update_ws" class="btn btn-primary">Update</button>
-								</div>
-							</div>
-						</div>
-					</div>
-				</div>
             </div>
         </div>
     </div>
@@ -157,7 +125,6 @@
 </div>
 
 <script>
-let MQTT_Client = 0;
 var app = null;
 
 $(document).ready(function() {
@@ -172,18 +139,7 @@ $(document).ready(function() {
 			document.title = app.manifest.acapPackageConf.setup.friendlyName;
 			$('.sidebar-heading').text(app.manifest.acapPackageConf.setup.friendlyName);
 			$("#mqtt_status").val(app.status.mqtt.status);
-			$("#ws_port").val(app.settings.WS_Port);
-			$("#wss_port").val(app.settings.WSS_Port);
-			$("#tls").prop("checked", app.settings.tls);
 			updateButtonState(app.status.mqtt);
-
-			if( app.status.mqtt.connected ) {
-				ConnectWebSocketClient();
-			} else {
-				setTimeout(() => {
-					showToast("DataQ is not connected to a broker.  Please go to MQTT Settings");
-				}, 100);
-			}
 		},
 		error: function(response) {
 			showToast("The application is not running",'danger');
@@ -228,8 +184,6 @@ $(document).ready(function() {
 				// Update status text
 				$("#mqtt_status").val(data.mqtt.status);
 				updateButtonState(data.mqtt);
-				if( data.mqtt.connected && !MQTT_Client )
-					ConnectWebSocketClient();
 			},
 			error: function(data) {
 				console.error("Failed to fetch status:", data);
@@ -239,51 +193,6 @@ $(document).ready(function() {
 
 });
 
-
-function ConnectWebSocketClient() {
-	const clientID = app.manifest.acapPackageConf.setup.appName + "-" + app.device.serial + "-" + Math.floor(Math.random() * 1000);
-	if(MQTT_Client)
-		delete MQTT_Client;
-
-	// Use WSS if page is loaded over HTTPS
-
-	var tls = app.settings.tls;
-	if( location.protocol === 'https:')
-		tls = true;
-	var port = tls?app.settings.WSS_Port:app.settings.WS_Port;
-
-	MQTT_Client = new Paho.MQTT.Client(app.mqtt.address, port, clientID);
-
-	MQTT_Client.onConnectionLost = onConnectionLost;
-	var connectionOptions = {
-		useSSL: tls,
-		timeout: 3,
-		onSuccess: onConnect,
-		onFailure: onFailure
-	};
-
-	if(app.mqtt.user && app.mqtt.user.length)
-		connectionOptions.userName = app.mqtt.user;
-	if(app.mqtt.password && app.mqtt.password.length)
-		connectionOptions.password = app.mqtt.password;
-
-	MQTT_Client.connect(connectionOptions);
-}
-
-function onConnect() {
-	showToast("Web page connected to broker","success");
-}
-
-function onFailure(message) {
-	console.log("onFailure");
-	showToast("Web page not connected. " + message.errorMessage + " Check WebSocket connection in MQTT Settings","warning");
-}
-
-function onConnectionLost(message) {
-  if (message.errorCode !== 0) {
-	showToast("Web page lost connection. " + message.errorMessage,"warning");
-  }
-}
 
 // Function to update button state
 function updateButtonState(mqtt) {
@@ -369,33 +278,6 @@ $("#connect").click(function() {
 		});
 	}
 });
-
-$("#update_ws").click(function() {
-	app.settings.WS_Port = parseInt( $("#ws_port").val() );
-	app.settings.WSS_Port = parseInt( $("#wss_port").val() );
-	var settings = {
-		WS_Port: app.settings.WS_Port,
-		WSS_Port: app.settings.WSS_Port,
-		tls: $("#tls").prop("checked")
-	};
-
-	$.ajax({
-		type: "POST",
-		url: 'settings',
-		contentType: 'application/json',
-		data: JSON.stringify(settings),
-		dataType: 'text',
-		success: function(response) {
-			showToast("WebSocket settings updated","success");
-			ConnectWebSocketClient();
-		},
-		error: function(response) {
-			showToast("WebSocket settings update failed","warning");
-		}
-	});
-
-});
-
 
 $("#update_payload").click(function() {
 	var settings = {

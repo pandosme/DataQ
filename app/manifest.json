@@ -1,20 +1,17 @@
 {
-	   "schemaVersion": "2.2.0",
+    "schemaVersion": "2.2.0",
     "acapPackageConf": {
         "setup": {
-			"friendlyName": "DataQ",
-			"appName": "dataq",
+            "friendlyName": "DataQ",
+            "appName": "dataq",
             "vendor": "fred@juhlin.me",
-			"vendorId": "6d8351dbbe",
+            "vendorId": "6d8351dbbe",
+            "vendorUrl": "https://pandosme.github.io",
             "runMode": "respawn",
-			"version": "4.0.0",
-            "vendorUrl": "https://pandosme.github.io",			
-			"compatibleOsVersions": [
-				{
-					"min": "12",
-					"max": "13"
-				}
-			]
+            "version": "5.0.0",
+            "compatibleOsVersions": [
+                { "min": "13", "max": "13" }
+            ]
         },
         "configuration": {
 			"settingPage": "index.html",
@@ -22,10 +19,18 @@
 				{"name": "app","access": "admin","type": "fastCgi"},
 				{"name": "settings","access": "admin","type": "fastCgi"},
 				{"name": "status","access": "admin","type": "fastCgi"},
+				{"name": "occupancyhistory","access": "admin","type": "fastCgi"},
 				{"name": "mqtt","access": "admin","type": "fastCgi"},
 				{"name": "certs","access": "admin","type": "fastCgi"},
 				{"name": "objectdetections","access": "admin","type": "fastCgi"},
 				{"name": "geospace","access": "admin","type": "fastCgi"}
+			],
+			"reverseProxy": [
+				{
+					"apiPath": "realtime",
+					"target": "http://localhost:39081/",
+					"access": "admin"
+				}
 			]
 		}
     },
