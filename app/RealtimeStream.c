@@ -135,7 +135,11 @@ static int same_origin_request(const struct mg_connection *connection) {
     origin_host += 3;
 
     size_t origin_host_length = strcspn(origin_host, "/?#");
-    return origin_host_length == strlen(host) &&
+    host += strspn(host, " \t");
+    size_t host_length = strcspn(host, ",");
+    while (host_length && (host[host_length - 1] == ' ' || host[host_length - 1] == '\t'))
+        host_length--;
+    return host_length > 0 && origin_host_length == host_length &&
            strncasecmp(origin_host, host, origin_host_length) == 0;
 }
 

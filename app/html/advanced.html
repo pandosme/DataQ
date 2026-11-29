@@ -476,8 +476,7 @@ $(document).ready(function() {
 
 function loadDataHubTopic() {
     const scene = appData.settings.scene;
-    const topic = scene.dataHubTopic || (scene.staticObjectsExperimental
-        ? 'com.axis.scene.frame.experimental.static.v0' : 'com.axis.scene.frame.experimental.v0');
+    const topic = scene.dataHubTopic || 'com.axis.scene.frame.experimental.static.v0';
     const select = document.getElementById('datahub-topic');
     if (!Array.from(select.options).some(option => option.value === topic)) {
         const option = document.createElement('option');

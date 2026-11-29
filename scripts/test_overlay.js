@@ -63,7 +63,33 @@ test('occupancy updates reported data without drawing detection overlays', () =>
     assert.equal(updates, 1);
 });
 
-test('label changes preserve excluded labels not present in the VOD inventory', () => {
+test('DataHub label filter renders without unsupported labels', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../app/ObjectDetection.c'), 'utf8');
+    const inventory = source.match(/known_labels\[\]\s*=\s*\{([^}]+)\}/);
+    assert.ok(inventory);
+    const labels = Array.from(inventory[1].matchAll(/"([^"]+)"/g), match => match[1]);
+    const element = {
+        innerHTML: '',
+        querySelectorAll() { return []; }
+    };
+    const context = {
+        app: { settings: { scene: { ignoreClass: ['Animal', 'Trailer'] } } },
+        document: { getElementById() { return element; } },
+        window: {},
+        console
+    };
+    vm.createContext(context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../app/html/js/labelselector.js'), 'utf8'), context);
+    vm.runInContext(section('function buildLabelSelector(', 'function renderLabelSelector('), context);
+    context.buildLabelSelector(labels);
+    const rendered = Array.from(element.innerHTML.matchAll(/for="class-([^"]+)"/g), match => match[1]);
+    assert.deepEqual(rendered, [
+        'Human', 'Head', 'Car', 'Truck', 'Bus', 'Bike', 'Vehicle',
+        'LicensePlate', 'Bag', 'Unknown'
+    ]);
+});
+
+test('label changes preserve excluded labels not present in the DataHub inventory', () => {
     let change, request;
     const context = {
         app: { settings: { scene: { ignoreClass: ['Car', 'Trailer'] } } },

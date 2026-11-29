@@ -1199,8 +1199,8 @@ int ObjectDetection_Init(ObjectDetection_Callback detections, TrackerDetection_C
 		allow_predictions = 1;
 
     static const char *const known_labels[] = {
-        "Human", "Head", "Car", "Truck", "Bus", "Bike", "Vehicle", "Other",
-        "LicensePlate", "Animal", "Hat", "Helmet", "Bag", "Trailer", "Unknown"
+        "Human", "Head", "Car", "Truck", "Bus", "Bike", "Vehicle",
+        "LicensePlate", "Bag", "Unknown"
     };
     cJSON* labels = cJSON_CreateStringArray(known_labels,
         sizeof(known_labels) / sizeof(known_labels[0]));

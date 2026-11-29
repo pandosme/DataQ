@@ -152,18 +152,18 @@ int VOD_Init(int channel, vod_callback_t callback, void *data, int predictions) 
 ${source.slice(start, end)}
 int main(void) {
     const char *expected[] = {
-        "Human", "Head", "Car", "Truck", "Bus", "Bike", "Vehicle", "Other",
-        "LicensePlate", "Animal", "Hat", "Helmet", "Bag", "Trailer", "Unknown"
+        "Human", "Head", "Car", "Truck", "Bus", "Bike", "Vehicle",
+        "LicensePlate", "Bag", "Unknown"
     };
     subscription_result = -5;
     assert(ObjectDetection_Init(NULL, NULL) == 0);
     assert(timers == 0);
-    assert(cJSON_GetArraySize(stored_labels) == 15);
-    for (int i = 0; i < 15; ++i)
+    assert(cJSON_GetArraySize(stored_labels) == 10);
+    for (int i = 0; i < 10; ++i)
         assert(strcmp(cJSON_GetArrayItem(stored_labels, i)->valuestring, expected[i]) == 0);
     subscription_result = 0;
     assert(ObjectDetection_Init(NULL, NULL) == 1);
-    assert(timers == 1 && cJSON_GetArraySize(stored_labels) == 15);
+    assert(timers == 1 && cJSON_GetArraySize(stored_labels) == 10);
     cJSON_Delete(stored_labels);
     return 0;
 }

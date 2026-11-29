@@ -159,6 +159,60 @@ int main(void) {
     }
 });
 
+test('matches the original proxy host without accepting later hosts in the chain', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../app/RealtimeStream.c'), 'utf8');
+    const start = source.indexOf('static int same_origin_request(');
+    const end = source.indexOf('static int stream_request(', start);
+    assert.ok(start >= 0 && end > start);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dataq-proxy-origin-'));
+    try {
+        const input = path.join(directory, 'origin.c');
+        const executable = path.join(directory, 'origin');
+        fs.writeFileSync(input, `
+#include <assert.h>
+#include <stddef.h>
+#include <string.h>
+#include <strings.h>
+struct mg_connection { const char *origin, *referer, *host, *forwarded_host; };
+static const char *mg_get_header(const struct mg_connection *c, const char *name) {
+    if (strcmp(name, "Origin") == 0) return c->origin;
+    if (strcmp(name, "Referer") == 0) return c->referer;
+    if (strcmp(name, "X-Forwarded-Host") == 0) return c->forwarded_host;
+    if (strcmp(name, "Host") == 0) return c->host;
+    return NULL;
+}
+${source.slice(start, end)}
+int main(void) {
+    struct mg_connection c = {
+        .referer = "http://box.internal/local/dataq/detections.html",
+        .host = "localhost:39081",
+        .forwarded_host = "box.internal, axisdax-bdc6ba2ddaf8, 127.0.0.3"
+    };
+    assert(same_origin_request(&c));
+    c.forwarded_host = "  BOX.INTERNAL \\t, internal";
+    assert(same_origin_request(&c));
+    c.forwarded_host = "other.internal, box.internal";
+    assert(!same_origin_request(&c));
+    c.forwarded_host = ", box.internal";
+    assert(!same_origin_request(&c));
+    c.forwarded_host = NULL;
+    c.host = "box.internal";
+    assert(same_origin_request(&c));
+    c.origin = "http://other.internal";
+    assert(!same_origin_request(&c));
+    c.origin = NULL;
+    c.referer = NULL;
+    assert(!same_origin_request(&c));
+    return 0;
+}
+`);
+        execFileSync('cc', ['-std=c99', '-Wall', '-Wextra', '-Werror', input, '-o', executable]);
+        execFileSync(executable);
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+});
+
 test('uses an admin-protected reverse proxy and removes obsolete WebSocket settings', () => {
     const appRoot = path.join(__dirname, '../app');
     const manifest = JSON.parse(fs.readFileSync(path.join(appRoot, 'manifest.json'), 'utf8'));

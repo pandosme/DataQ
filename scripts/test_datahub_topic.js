@@ -47,7 +47,7 @@ test('GUI contains the supported frame choices', () => {
 test('native definition lookup queries only subscribed topics without inventory scans', () => {
     const source = fs.readFileSync(path.join(root, 'app/VOD_DDH.c'), 'utf8');
     assert.doesNotMatch(source, /dh_client_get_topic_list|dh_client_get_topic_instances/);
-    const start = source.indexOf('static void load_subscribed_topic_definitions(');
+    const start = source.indexOf('static bool load_subscribed_topic_definitions(');
     const end = source.indexOf('static double clamp_unit(', start);
     assert(start >= 0 && end > start);
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dataq-topic-lookup-test-'));
@@ -56,6 +56,7 @@ test('native definition lookup queries only subscribed topics without inventory 
         const binary = path.join(directory, 'test');
         fs.writeFileSync(input, `
 #include <assert.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 #define LOG_WARN(...) ((void)0)
@@ -88,14 +89,14 @@ int main(void) {
     const char *choices[] = {"${frame}", "${experimental}", "${sceneFrame}"};
     for (size_t i = 0; i < 3; i++) {
         selected = choices[i]; lookups = cached = destroyed = 0;
-        load_subscribed_topic_definitions();
+        assert(load_subscribed_topic_definitions());
         assert(lookups == 2 && cached == 2 && destroyed == 2 && errors == 0);
     }
     fail_lookup = 1; lookups = cached = destroyed = 0;
-    load_subscribed_topic_definitions();
+    assert(!load_subscribed_topic_definitions());
     assert(lookups == 2 && cached == 0 && destroyed == 0 && errors == 2);
     fail_lookup = 0; fail_definition = 1; lookups = errors = 0;
-    load_subscribed_topic_definitions();
+    assert(load_subscribed_topic_definitions());
     assert(lookups == 2 && cached == 0 && destroyed == 2 && errors == 2);
     return 0;
 }
@@ -109,7 +110,7 @@ int main(void) {
 
 test('loads explicit source and migrates legacy experimental selection', () => {
     for (const [scene, expected] of [
-        [{}, sceneFrame],
+        [{}, experimental],
         [{ staticObjectsExperimental: true }, experimental],
         [{ dataHubTopic: frame, staticObjectsExperimental: true }, frame],
         [{ dataHubTopic: experimental }, experimental]
@@ -200,6 +201,50 @@ int main(void) {
 `);
         execFileSync('cc', ['-std=c99', '-Wall', '-Wextra', '-Werror', input, '-o', binary]);
         execFileSync(binary);
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+test('restores the selected source through the native settings merge after restart', () => {
+    const source = fs.readFileSync(path.join(root, 'app/ACAP.c'), 'utf8');
+    const start = source.indexOf('    cJSON* savedSettings = ACAP_FILE_Read("localdata/settings.json");');
+    const end = source.indexOf('    cJSON_AddItemToObject(app, "settings", settings);', start);
+    assert(start >= 0 && end > start);
+    const defaults = fs.readFileSync(path.join(root, 'app/settings/settings.json'), 'utf8');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dataq-source-restart-'));
+    try {
+        const input = path.join(directory, 'test.c');
+        const executable = path.join(directory, 'test');
+        fs.writeFileSync(input, `
+#include <assert.h>
+#include <string.h>
+#include "cJSON.h"
+static cJSON *saved;
+static cJSON *ACAP_FILE_Read(const char *path) {
+    assert(strcmp(path, "localdata/settings.json") == 0);
+    return cJSON_Duplicate(saved, 1);
+}
+int main(void) {
+    cJSON *settings = cJSON_Parse(${JSON.stringify(defaults)});
+    assert(settings);
+    saved = cJSON_CreateObject();
+    cJSON *scene = cJSON_AddObjectToObject(saved, "scene");
+    cJSON_AddStringToObject(scene, "dataHubTopic", "${frame}");
+    cJSON_AddNumberToObject(scene, "confidence", 70);
+${source.slice(start, end)}
+    scene = cJSON_GetObjectItem(settings, "scene");
+    assert(strcmp(cJSON_GetObjectItem(scene, "dataHubTopic")->valuestring, "${frame}") == 0);
+    assert(cJSON_GetObjectItem(scene, "confidence")->valueint == 70);
+    cJSON_Delete(saved);
+    cJSON_Delete(settings);
+    return 0;
+}
+`);
+        execFileSync('cc', ['-std=c99', '-Wall', '-Wextra', '-Werror',
+            '-I', path.join(root, 'app'), input, path.join(root, 'app/cJSON.c'),
+            '-lm', '-o', executable]);
+        execFileSync(executable);
     } finally {
         fs.rmSync(directory, { recursive: true, force: true });
     }

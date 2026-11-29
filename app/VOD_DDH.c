@@ -52,7 +52,7 @@ static guint replay_timer_id = 0;
 static guint reconnect_timer_id = 0;
 static int ddh_channel_id = 1;
 static gboolean static_object_mode = TRUE;
-static const char *selected_frame_topic = DDH_EXPERIMENTAL_FRAME_TOPIC;
+static const char *selected_frame_topic = DDH_STATIC_FRAME_TOPIC;
 static gint ddh_connected = 0;
 static gint ddh_shutting_down = 0;
 static gint reconnect_in_progress = 0;
@@ -189,13 +189,16 @@ static cJSON *string_set_to_json(GHashTable *set) {
     return list;
 }
 
-static void load_subscribed_topic_definitions(void) {
+static bool load_subscribed_topic_definitions(void) {
+    bool frame_available = false;
     const char *topic_names[] = {active_frame_topic(), DDH_TOPIC};
     for (size_t index = 0; index < sizeof(topic_names) / sizeof(topic_names[0]); ++index) {
         const char *topic_name = topic_names[index];
         DHError *error = NULL;
         DHTopic *topic = dh_client_get_topic(ddh_client, topic_name, &error);
         if (topic) {
+            if (index == 0)
+                frame_available = true;
             const char *definition = dh_topic_get_json_definition(topic, &error);
             if (definition) {
                 cache_topic_definition(topic_name, definition);
@@ -209,6 +212,7 @@ static void load_subscribed_topic_definitions(void) {
             log_ddh_error(&error, "DDH subscribed topic lookup failed");
         }
     }
+    return frame_available;
 }
 
 static double clamp_unit(double value) {
@@ -841,7 +845,12 @@ static int initialize_connection(void) {
         return 0;
     }
     g_atomic_int_set(&ddh_connected, 1);
-    load_subscribed_topic_definitions();
+    if (!load_subscribed_topic_definitions()) {
+        LOG_WARN("%s: Required live frame topic %s is unavailable; detection source not started\n",
+                 __func__, active_frame_topic());
+        destroy_connection();
+        return 0;
+    }
 
     if (!setup_subscription()) {
         destroy_connection();

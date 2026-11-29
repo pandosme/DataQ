@@ -13,6 +13,7 @@
 	"markers": [],
 	"matrix": [],
 	"scene": {
+		"dataHubTopic": "com.axis.scene.frame.experimental.static.v0",
 		"confidence": 30,
 		"rotation": 0,
 		"cog": 1,

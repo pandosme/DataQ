@@ -36,12 +36,15 @@ Version 5.0.0 uses the Device Data Hub detection source and manifest schema
 
 ### Device Data Hub
 
-The default live source is `com.axis.scene.frame.experimental.v0` for
-channel 1, displayed by Data Hub as `com.axis.scene.frame.experimental.v0#1`.
+The default live source is `com.axis.scene.frame.experimental.static.v0` for
+channel 1, displayed by Data Hub as `com.axis.scene.frame.experimental.static.v0#1`.
 DataQ also subscribes to `com.axis.scene.object_track.v1` for track summaries.
 The experimental frame topic may change or disappear. **Advanced > DataHub
 Detection Source** can select a supported alternative; restart after changing it.
 Previously saved explicit source choices are retained.
+The source setting persists across application restarts. Startup fails explicitly
+if the selected live frame topic is unavailable rather than reporting a
+summary-only subscription as a working detection source.
 
 Frame updates are incremental: an absent detection is not by itself a track
 ending. `Disappeared` hides a track until it reappears or ends, while `Rename`
@@ -252,8 +255,8 @@ MQTT Heartbeat published every 15 minutes
 ### Detection label inventory
 
 The Label Filter always lists DataQ's predefined labels: Human, Head, Car,
-Truck, Bus, Bike, Vehicle, Other, LicensePlate, Animal, Hat, Helmet, Bag,
-Trailer, and Unknown. The same list is used in the status API and MQTT connect
+Truck, Bus, Bike, Vehicle, LicensePlate, Bag, and Unknown.
+The same list is used in the status API and MQTT connect
 metadata, even when the DataHub subscription is unavailable. These are filter
 choices, not a camera capability list; actual detections depend on the camera
 and firmware.
