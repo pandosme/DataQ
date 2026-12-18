@@ -11,6 +11,7 @@
   <script src="js/jquery-3.7.1.min.js"></script>
   <script src="js/bootstrap.bundle.min.js"></script>
   <script src="js/media-stream-player.min.js"></script>
+  <script src="js/video-layout.js"></script>
   <style>
     #video-view { position:relative; }
     .hidden { display: none !important; }
@@ -522,9 +523,8 @@ $(document).ready(function(){
       const content = document.getElementById('locationContent');
       toggle.checked = window.app.settings.publish.anomaly;
       content.classList.toggle('hidden', !window.app.settings.publish.anomaly);
-      const aspectRatio = window.app.device.aspect || '16:9';
       const rotation = window.app.settings.scene.rotation || 0;
-      PlayVideo(aspectRatio, rotation);
+      PlayVideo(window.app.device, rotation);
 
       // Rebuild anomaly state to have per-group areas
       if (!window.app.settings.anomaly) window.app.settings.anomaly = {};
@@ -574,9 +574,8 @@ $(document).ready(function(){
           $.ajax({type: "POST", url: 'settings', contentType: 'application/json', data: JSON.stringify(payload)});
           content.classList.toggle('hidden', !this.checked);
           if(this.checked){
-            const aspectRatio = window.app.device.aspect || '16:9';
             const rotation = window.app.settings.scene.rotation || 0;
-            PlayVideo(aspectRatio, rotation);
+            PlayVideo(window.app.device, rotation);
             ctx = $("#settings-canvas")[0].getContext("2d");
             $canvas = $("#settings-canvas")[0];
             ctx.clearRect(0,0,$canvas.width,$canvas.height);
@@ -712,15 +711,10 @@ function updateStatistics() {
 }
 
 
-function PlayVideo(aspect, rotation) {
-  let width=800, height=450, videoWidth=1280, videoHeight=720;
-  switch (aspect) {
-    case '4:3': width=800; height=600; videoWidth=800; videoHeight=600; break;
-    case '1:1': width=800; height=800; videoWidth=640; videoHeight=640; break;
-    case '16:10': width=800; height=500; videoWidth=800; videoHeight=500; break;
-    default: width=800; height=450; videoWidth=1280; videoHeight=720; break;
-  }
-  if(rotation===90||rotation===270){ let t=width;width=height;height=t; }
+function PlayVideo(device, rotation) {
+  const layout = getVideoLayout(device, rotation);
+  if (!layout) return;
+  const {width, height, videoWidth, videoHeight} = layout;
   CANVAS_SIZE={w:width, h:height};
   $("#video-view").css("width",width+"px").css("height",height+"px");
   $("#detection-canvas").attr("width",width).attr("height",height)

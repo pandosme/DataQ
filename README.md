@@ -131,6 +131,12 @@ Event-based triggers for actions, offering streamlined MQTT message publishing c
 The Detections page controls MQTT publishing, detection settings, label filtering, and scene filters. Disabling **Publish to MQTT** stops external detections messages but leaves the local live overlay and AOI/exclusion-zone editor available. **Detection Settings** and **Label Filter** also remain available.
 The live overlay receives data through the camera's admin-protected, same-origin Server-Sent Events feed. The browser does not connect to MQTT, and visualization continues when the broker is disconnected. MQTT publish settings remain available for external consumers. Inactive detections are not drawn.
 
+Live views use a camera-supported native-aspect H.264 resolution. Published
+JPEG images use a supported native resolution with the same aspect ratio, so
+they show the same field of view, though they may be smaller and captured at
+a different time. If no compatible resolution is available, DataQ reports the
+problem instead of selecting a cropped view.
+
 Detection filters apply continuously to both MQTT output and live visualization.
 When an accepted object becomes filtered, its tracker sends an inactive update
 using its last accepted state so consumers can remove it. If it becomes eligible
@@ -432,6 +438,21 @@ For VMS (Video Management Systems), a stateful event "anomaly" will be fired and
 ***
 
 ## History
+
+### 4.1.1
+
+- Selects camera-supported native-aspect video resolutions for live views,
+  fixing overlay alignment on panoramic cameras and supporting other aspect ratios.
+- Publishes JPEG images with the same aspect ratio as the live view, using a
+  smaller compatible resolution when available. Missing compatible resolutions
+  are reported instead of silently selecting a cropped view.
+
+### 4.0.1
+
+- Fixes tracker updates and completed path endpoints, including paths that
+  start with zero age or distance.
+- Treats a cleared polygon AOI as the full frame while retaining support for
+  legacy rectangular AOIs.
 
 ### 4.0.0
 

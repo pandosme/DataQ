@@ -5,6 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '../app/html/detections.html'), 'utf8');
+const videoLayout = fs.readFileSync(path.join(__dirname, '../app/html/js/video-layout.js'), 'utf8');
 
 function section(start, end) {
     const first = html.indexOf(start);
@@ -111,9 +112,87 @@ test('video scales to its column and preserves the rotated aspect ratio', () => 
         polyEditor: null
     };
     vm.createContext(context);
+    vm.runInContext(videoLayout, context);
     vm.runInContext(section('function PlayVideo(', '/* ── Utilities'), context);
-    context.PlayVideo('16:9', 90);
+    context.PlayVideo({ videoResolution: { width: 1280, height: 720 } }, 90);
     assert.equal(style.width, '100%');
     assert.equal(style.maxWidth, '450px');
     assert.equal(style.aspectRatio, '450 / 800');
+});
+
+test('live views use the selected camera resolution and align their overlay containers', () => {
+    const pages = [
+        'detections.html', 'occupancy.html', 'advanced.html', 'anomaly.html',
+        'paths.html', '_paths.html', 'trackers.html', 'geospace.html'
+    ];
+    for (const page of pages) {
+        const source = fs.readFileSync(path.join(__dirname, '../app/html', page), 'utf8');
+        const name = page === 'geospace.html' ? 'initializeVideo' : 'PlayVideo';
+        const start = source.indexOf(`function ${name}(`);
+        const end = source.indexOf('\n}', start);
+        assert(start >= 0 && end > start, page);
+
+        assert.match(source, /src="js\/video-layout\.js"/, page);
+        for (const [vw, vh, rotation, width, height] of [
+            [1280, 640, 0, 800, 400],
+            [1280, 640, 90, 400, 800],
+            [1280, 720, 0, 800, 450],
+            [1600, 1280, 0, 800, 640],
+            [1920, 640, 270, 267, 800]
+        ]) {
+            const device = { videoResolution: { width: vw, height: vh } };
+            const styles = {};
+            let player = '';
+            const canvas = { getContext() { return {}; } };
+            const $ = selector => {
+                const element = {
+                    0: canvas,
+                    css(key, value) {
+                        styles[selector] ||= {};
+                        if (typeof key === 'object') Object.assign(styles[selector], key);
+                        else styles[selector][key] = value;
+                        return element;
+                    },
+                    attr() { return element; },
+                    empty() { return element; },
+                    append(value) { player = value; return element; }
+                };
+                return element;
+            };
+            const video = { set innerHTML(value) { player = value; } };
+            const context = {
+                $, location: { protocol: 'http:' },
+                window: { location: { hostname: 'camera' }, addEventListener() {} },
+                document: { getElementById() { return video; } },
+                App: { device, settings: { scene: { rotation } } },
+                AppState: { map: null },
+                polyEditor: null
+            };
+            vm.createContext(context);
+            vm.runInContext(videoLayout, context);
+            vm.runInContext(source.slice(start, end + 2), context);
+            context[name](device, rotation);
+            assert.match(player, new RegExp(`resolution="${vw}x${vh}"`), page);
+            const view = styles['#video-view'];
+            if (view.aspectRatio) {
+                assert.equal(view.aspectRatio, `${width} / ${height}`, page);
+                assert.equal(view.maxWidth, `${width}px`, page);
+            } else {
+                assert.equal(view.width, `${width}px`, page);
+                assert.equal(view.height, `${height}px`, page);
+            }
+        }
+    }
+});
+
+test('missing native video resolution is reported instead of displaying a cropped stream', () => {
+    let message;
+    const context = {
+        console: { error() {} },
+        showToast(text) { message = text; }
+    };
+    vm.createContext(context);
+    vm.runInContext(videoLayout, context);
+    assert.equal(context.getVideoLayout({}, 0), null);
+    assert.match(message, /video resolution/i);
 });

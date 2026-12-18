@@ -6,5 +6,6 @@ install.sh
 deploy.sh
 deploy.py
 *.mp4
-/scripts
+/scripts/*
+!/scripts/test_video_resolution.c
 /latest

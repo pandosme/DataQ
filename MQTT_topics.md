@@ -317,7 +317,12 @@ Additional fields are event-specific and come from the Axis event system.
 **Trigger:** Immediately when enabled; then daily at 12:00 local time  
 **Enable/disable:** `publish.image`
 
-Resolution: **640×360** for 16:9 cameras. For other aspect ratios the smallest supported resolution with width ≥ 640 is used.
+The image uses a camera-supported native JPEG resolution with the same aspect
+ratio as the live video. DataQ prefers a width of at least 640 pixels and uses
+the largest available smaller width if necessary. If no compatible JPEG
+resolution is available, the image is not published and a warning is logged.
+The image and video are captured separately, so they do not represent the same
+instant.
 
 ```jsonc
 {

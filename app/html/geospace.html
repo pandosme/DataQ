@@ -10,6 +10,7 @@
   <script src="js/jquery-3.7.1.min.js"></script>
   <script src="js/bootstrap.bundle.min.js"></script>
   <script src="js/media-stream-player.min.js"></script>
+  <script src="js/video-layout.js"></script>
   <script src="js/realtime.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/9.4.4/math.js"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -208,7 +209,6 @@ async function loadAppConfig() {
 
     try {
         App = await $.ajax({ url: 'app', dataType: 'json' });
-        AppState.videoAspect = App.device.aspect || '16:9';
         document.title = App.manifest.acapPackageConf.setup.friendlyName;
         $('.sidebar-heading').text(document.title);
 
@@ -373,23 +373,12 @@ function initializeSavedMarkers() {
 }
 
 function initializeVideo() {
-	width = 800;
-	height = 450;
-	var videoWidth = 1280;
-	var videoHeight = 720;
-
-	switch (App.device.aspect) {
-		case '4:3': width = 800; height = 600; videoWidth = 800; videoHeight = 600;break;
-		case '1:1': width = 800; height = 800; videoWidth = 640; videoHeight = 640;break;
-		case '16:10': width = 800; height = 500; videoWidth = 800; videoHeight = 500;break;
-		default: width = 800; height = 450; videoWidth = 1280; videoHeight = 720;break;
-	}
-
-	if( App.device.rotation === 90 || App.device.rotation === 270 ) {
-		var temp = width;
-		width = height;
-		height = temp;
-	}
+	const layout = getVideoLayout(App.device, App.settings.scene.rotation);
+	if (!layout) return;
+	width = layout.width;
+	height = layout.height;
+	const videoWidth = layout.videoWidth, videoHeight = layout.videoHeight;
+	AppState.videoAspect = width + ':' + height;
 
 	$("#video-view").css("width", width + "px");
 	$("#video-view").css("height", height + "px");

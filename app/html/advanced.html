@@ -9,6 +9,7 @@
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
     <script src="js/media-stream-player.min.js"></script>
+    <script src="js/video-layout.js"></script>
     <script src="js/realtime.js"></script>
     <script src="js/settings-backup.js"></script>
     <script src="js/areaselect.js"></script>
@@ -308,7 +309,6 @@ $(document).ready(function() {
             document.title = app.manifest.acapPackageConf.setup.friendlyName;
             $('.sidebar-heading').text(app.manifest.acapPackageConf.setup.friendlyName);
 
-            const aspectRatio = app.device.aspect || '16:9';
 
             // Load tracker predictions
             $('#tracker-predictions-switch').prop('checked', !app.settings.scene.tracker_confidence);
@@ -335,7 +335,7 @@ $(document).ready(function() {
             connectCameraFeed('paths', onMessageArrived, updateConnectionStatus);
 
             // Setup video
-            PlayVideo(aspectRatio, app.settings.scene.rotation);
+            PlayVideo(app.device, app.settings.scene.rotation);
 
             // Setup area selector
             const areaModes = [
@@ -543,24 +543,12 @@ function DrawPaths() {
     });
 }
 
-function PlayVideo(aspect, rotation) {
-    width = 800;
-    height = 450;
-    var videoWidth = 1280;
-    var videoHeight = 720;
-
-    switch (aspect) {
-        case '4:3': width = 800; height = 600; videoWidth = 800; videoHeight = 600; break;
-        case '1:1': width = 800; height = 800; videoWidth = 640; videoHeight = 640; break;
-        case '16:10': width = 800; height = 500; videoWidth = 800; videoHeight = 500; break;
-        default: width = 800; height = 450; videoWidth = 1280; videoHeight = 720; break;
-    }
-
-    if (rotation === 90 || rotation === 270) {
-        var temp = width;
-        width = height;
-        height = temp;
-    }
+function PlayVideo(device, rotation) {
+    const layout = getVideoLayout(device, rotation);
+    if (!layout) return;
+    width = layout.width;
+    height = layout.height;
+    const videoWidth = layout.videoWidth, videoHeight = layout.videoHeight;
 
     $("#video-view").css("width", width + "px");
     $("#video-view").css("height", height + "px");

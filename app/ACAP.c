@@ -24,9 +24,12 @@
 #include <gio/gio.h>
 #include <axsdk/axevent.h>
 #include <axsdk/axparameter.h>
+#include <vdo/vdo-channel.h>
+#include <vdo/vdo-map.h>
 #include <pthread.h>
 #include "fcgi_stdio.h"
 #include "ACAP.h"
+#include "VideoResolution.h"
 
 /*-----------------------------------------------------
  * Logging macros
@@ -1188,6 +1191,62 @@ static void device_load_resolutions(cJSON* container) {
     }
 }
 
+static VideoResolution device_choose_resolution(VdoChannel *channel, guint format,
+                                                 unsigned int target_width,
+                                                 VideoResolution required_aspect) {
+    VideoResolution best = {0, 0};
+    GError *error = NULL;
+    VdoMap *filter = vdo_map_new();
+    if (!filter) {
+        LOG_WARN("Video resolution: unable to allocate filter\n");
+        return best;
+    }
+    vdo_map_set_uint32(filter, "format", format);
+    vdo_map_set_string(filter, "aspect_ratio", "native");
+    VdoResolutionSet *set = vdo_channel_get_resolutions(channel, filter, &error);
+    g_object_unref(filter);
+    if (!set) {
+        LOG_WARN("Video resolution: unable to query format %u: %s\n",
+                 format, error ? error->message : "unknown error");
+        g_clear_error(&error);
+        return best;
+    }
+    for (size_t i = 0; i < set->count; i++) {
+        VideoResolution candidate = {set->resolutions[i].width, set->resolutions[i].height};
+        VideoResolution_Consider(&best, candidate, target_width, required_aspect);
+    }
+    g_free(set);
+    if (!best.width)
+        LOG_WARN("Video resolution: no compatible native resolution for format %u\n", format);
+    return best;
+}
+
+static void device_load_video_resolutions(cJSON *container) {
+    GError *error = NULL;
+    VdoChannel *channel = vdo_channel_get(1, &error);
+    if (!channel) {
+        LOG_WARN("Video resolution: unable to open channel 1: %s\n",
+                 error ? error->message : "unknown error");
+        g_clear_error(&error);
+        return;
+    }
+    VideoResolution any_aspect = {0, 0};
+    VideoResolution video = device_choose_resolution(channel, VDO_FORMAT_H264, 1280, any_aspect);
+    if (video.width) {
+        cJSON *item = cJSON_AddObjectToObject(container, "videoResolution");
+        cJSON_AddNumberToObject(item, "width", video.width);
+        cJSON_AddNumberToObject(item, "height", video.height);
+
+        VideoResolution image = device_choose_resolution(channel, VDO_FORMAT_JPEG, 640, video);
+        if (image.width) {
+            item = cJSON_AddObjectToObject(container, "imageResolution");
+            cJSON_AddNumberToObject(item, "width", image.width);
+            cJSON_AddNumberToObject(item, "height", image.height);
+        }
+    }
+    g_object_unref(channel);
+}
+
 cJSON* ACAP_DEVICE(void) {
     ACAP_DEVICE_Container = cJSON_CreateObject();
     cJSON* data = NULL;
@@ -1278,6 +1337,7 @@ cJSON* ACAP_DEVICE(void) {
 
     /* Resolutions */
     device_load_resolutions(ACAP_DEVICE_Container);
+    device_load_video_resolutions(ACAP_DEVICE_Container);
 
     return ACAP_DEVICE_Container;
 }

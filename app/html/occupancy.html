@@ -9,6 +9,7 @@
     <script src="js/jquery-3.7.1.min.js"></script>
     <script src="js/bootstrap.bundle.min.js"></script>
     <script src="js/media-stream-player.min.js"></script>
+    <script src="js/video-layout.js"></script>
     <script src="js/realtime.js"></script>
     <script src="js/occupancy-history.js"></script>
     <style>
@@ -630,16 +631,11 @@ function onMessageArrived(message) {
 /* ─────────────────────────────────────────────────────────────────── */
 /* Video                                                                */
 /* ─────────────────────────────────────────────────────────────────── */
-function PlayVideo(aspect, rotation) {
-    videoW = 800; videoH = 450;
-    let vW = 1280, vH = 720;
-    switch (aspect) {
-        case '4:3':   videoW = 800; videoH = 600; vW = 800;  vH = 600; break;
-        case '1:1':   videoW = 800; videoH = 800; vW = 640;  vH = 640; break;
-        case '16:10': videoW = 800; videoH = 500; vW = 800;  vH = 500; break;
-        default:      videoW = 800; videoH = 450; vW = 1280; vH = 720; break;
-    }
-    if (rotation === 90 || rotation === 270) { const t = videoW; videoW = videoH; videoH = t; }
+function PlayVideo(device, rotation) {
+    const layout = getVideoLayout(device, rotation);
+    if (!layout) return;
+    videoW = layout.width; videoH = layout.height;
+    const vW = layout.videoWidth, vH = layout.videoHeight;
     $('#video-view').css({ width: '100%', height: 'auto', maxWidth: videoW + 'px', aspectRatio: videoW + ' / ' + videoH });
     const secure = location.protocol === 'https:' ? ' secure' : '';
     const player = '<media-stream-player hostname="' + window.location.hostname + '"'
@@ -694,7 +690,7 @@ $(document).ready(function() {
             });
 
             renderAreaList();
-            PlayVideo(app.device.aspect || '16:9', app.settings.scene.rotation);
+            PlayVideo(app.device, app.settings.scene.rotation);
 
             /* Canvas event listeners */
             const canvas = document.getElementById('area-canvas');

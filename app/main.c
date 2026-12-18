@@ -1292,8 +1292,7 @@ void Event_Callback(cJSON *event, void* userdata) {
  * Image capture and MQTT publish
  * Uses VDO to create a temporary JPEG stream, grab one frame,
  * base64-encode it and publish to image/{serial}.
- * Resolution: 640x360 for 16:9, otherwise closest width>=640 from
- * VDO channel resolutions.
+ * The selected JPEG resolution has the same aspect ratio as the live video.
  * ------------------------------------------------------------------ */
 static void Capture_And_Publish_Image(void) {
     if (!publishImage) return;
@@ -1301,47 +1300,22 @@ static void Capture_And_Publish_Image(void) {
     const char *aspect  = ACAP_DEVICE_Prop("aspect");
     const char *serial  = ACAP_DEVICE_Prop("serial");  /* used in MQTT topic */
     if (!serial) serial = "000000000000";
-    if (!aspect)  aspect = "16:9";
-
-    /* Determine target resolution and fetch rotation from scene settings */
-    unsigned int target_w = 640, target_h = 360;
+    cJSON *resolution = ACAP_DEVICE_JSON("imageResolution");
+    cJSON *width = resolution ? cJSON_GetObjectItem(resolution, "width") : NULL;
+    cJSON *height = resolution ? cJSON_GetObjectItem(resolution, "height") : NULL;
+    if (!cJSON_IsNumber(width) || !cJSON_IsNumber(height) ||
+        width->valueint <= 0 || height->valueint <= 0 || !aspect) {
+        LOG_WARN("Image capture: no compatible native image resolution\n");
+        return;
+    }
+    unsigned int target_w = (unsigned int)width->valueint;
+    unsigned int target_h = (unsigned int)height->valueint;
     int rotation = 0;
     {
         cJSON *s = ACAP_Get_Config("settings");
         cJSON *scene = s ? cJSON_GetObjectItem(s, "scene") : NULL;
         cJSON *rot = scene ? cJSON_GetObjectItem(scene, "rotation") : NULL;
         if (rot) rotation = rot->valueint;
-    }
-
-    {
-        GError *chErr = NULL;
-        VdoChannel *ch = vdo_channel_get(1, &chErr);
-        if (ch) {
-            if (strcmp(aspect, "16:9") != 0) {
-                /* Find smallest supported resolution with width >= 640 */
-                VdoResolutionSet *rset = vdo_channel_get_resolutions(ch, NULL, &chErr);
-                if (rset) {
-                    unsigned int best_area = UINT_MAX;
-                    for (size_t i = 0; i < rset->count; i++) {
-                        unsigned int w = rset->resolutions[i].width;
-                        unsigned int h = rset->resolutions[i].height;
-                        if (w >= 640) {
-                            unsigned int area = w * h;
-                            if (area < best_area) {
-                                best_area = area;
-                                target_w  = w;
-                                target_h  = h;
-                            }
-                        }
-                    }
-                    g_free(rset);
-                }
-            }
-            if (chErr) g_clear_error(&chErr);
-            g_object_unref(ch);
-        } else {
-            if (chErr) g_clear_error(&chErr);
-        }
     }
 
     LOG_TRACE("Capturing image %ux%u (aspect %s, rotation %u)\n", target_w, target_h, aspect, rotation);
